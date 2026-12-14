@@ -20,6 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::dispatch::{self, HandleOutcome};
 use super::protocol::{self, AuthBody, HelloBody, IncomingMessage, NodeDesiredState};
+use super::reconcile;
 use crate::config::{AgentConfig, WireGuardConfig};
 use crate::{metrics, system_info, update};
 
@@ -206,7 +207,7 @@ async fn run_once(
         let _ = outbound_tx.send(OutboundMessage::OpResult(result));
     }
 
-    let mut last_desired: Option<NodeDesiredState> = None;
+    let mut last_desired: Option<NodeDesiredState> = reconcile::load_desired_state().await;
     let console_manager = dispatch::ConsoleManager::default();
     let mut resync_tick = interval(Duration::from_secs(u64::from(welcome.resync_sec)));
     resync_tick.tick().await; // first tick fires immediately; consume it
@@ -290,7 +291,8 @@ async fn run_once(
             }
             _ = resync_tick.tick() => {
                 if let Some(desired) = &last_desired {
-                    dispatch::resync(desired, &outbound_tx);
+                    let _ = desired;
+                    dispatch::resync_observed(&console_manager, &outbound_tx);
                 }
             }
             changed = stop_rx.changed() => {
