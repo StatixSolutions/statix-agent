@@ -17,8 +17,8 @@ use tracing::{debug, info, warn};
 use crate::{
     config::agent_state_dir,
     jobs::{
-    CommandSpec, ExecutionContext, JobExecutionResult, JobLogStream, PreparedWorkspace,
-    summarize_command_output,
+        CommandSpec, ExecutionContext, JobExecutionResult, JobLogStream, PreparedWorkspace,
+        summarize_command_output,
     },
 };
 
@@ -544,10 +544,13 @@ impl LxcContainer {
             .arg(lxc_storage_path())
             .status()
             .await;
-        let destroy_status = destroy_status
-            .with_context(|| missing_dependency_message("lxc-destroy", "lxc"))?;
+        let destroy_status =
+            destroy_status.with_context(|| missing_dependency_message("lxc-destroy", "lxc"))?;
         if !destroy_status.success() {
-            bail!("lxc-destroy failed for container {} with {destroy_status}", self.name);
+            bail!(
+                "lxc-destroy failed for container {} with {destroy_status}",
+                self.name
+            );
         }
         self.destroyed = true;
         Ok(())
@@ -588,7 +591,11 @@ impl LxcContainer {
 pub(crate) fn force_destroy(name: &str) {
     for (program, extra) in [("lxc-stop", Some("--kill")), ("lxc-destroy", None)] {
         let mut command = lxc_std_command(program);
-        command.arg("-n").arg(name).arg("-P").arg(lxc_storage_path());
+        command
+            .arg("-n")
+            .arg(name)
+            .arg("-P")
+            .arg(lxc_storage_path());
         if let Some(extra) = extra {
             command.arg(extra);
         }
@@ -733,9 +740,8 @@ fn lxc_std_command(program: &str) -> StdCommand {
 }
 
 fn lxc_helper_path() -> String {
-    std::env::var("STATIX_LXC_HELPER_PATH").unwrap_or_else(|_| {
-        "/nix/var/nix/profiles/statix-agent/bin/statix-agent-lxc".to_owned()
-    })
+    std::env::var("STATIX_LXC_HELPER_PATH")
+        .unwrap_or_else(|_| "/nix/var/nix/profiles/statix-agent/bin/statix-agent-lxc".to_owned())
 }
 
 fn lxc_process_home() -> Option<PathBuf> {

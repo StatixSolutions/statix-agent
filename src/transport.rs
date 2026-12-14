@@ -9,6 +9,7 @@
 //! the canonical schema it's ported from.
 
 pub mod dispatch;
+pub mod execution;
 pub mod protocol;
 pub mod reconcile;
 pub mod session;

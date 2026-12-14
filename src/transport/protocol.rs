@@ -255,8 +255,12 @@ pub struct ConsoleErrorBody {
     pub message: String,
 }
 
-fn default_console_cols() -> u16 { 80 }
-fn default_console_rows() -> u16 { 24 }
+fn default_console_cols() -> u16 {
+    80
+}
+fn default_console_rows() -> u16 {
+    24
+}
 
 pub fn decode(raw: &str) -> Result<IncomingMessage, DecodeError> {
     let envelope: IncomingEnvelope =
@@ -353,7 +357,7 @@ pub struct GoawayBody {
 
 // ─── resource model (desired state) ────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectMeta {
     pub id: Id,
@@ -364,7 +368,7 @@ pub struct ObjectMeta {
     pub labels: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpuVendor {
     Nvidia,
@@ -372,7 +376,7 @@ pub enum GpuVendor {
     Intel,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuResources {
     pub count: u32,
@@ -380,7 +384,7 @@ pub struct GpuResources {
     pub vendor: Option<GpuVendor>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Resources {
     pub cpu: f64,
@@ -390,21 +394,21 @@ pub struct Resources {
     pub gpu: Option<GpuResources>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeType {
     Lxc,
     Microvm,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PowerState {
     Running,
     Stopped,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSpecBody {
     #[serde(rename = "type")]
@@ -416,7 +420,7 @@ pub struct RuntimeSpecBody {
     pub console: Option<ConsoleTarget>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsoleTarget {
     pub host: String,
@@ -429,10 +433,14 @@ pub struct ConsoleTarget {
     pub known_hosts_file: Option<String>,
 }
 
-fn default_ssh_port() -> u16 { 22 }
-fn default_ssh_user() -> String { "statix".to_string() }
+fn default_ssh_port() -> u16 {
+    22
+}
+fn default_ssh_user() -> String {
+    "statix".to_string()
+}
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSpec {
     pub api_version: String,
@@ -441,28 +449,28 @@ pub struct RuntimeSpec {
     pub spec: RuntimeSpecBody,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PortProtocol {
     Tcp,
     Udp,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretRef {
     pub id: Id,
     pub key: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretMount {
     pub env: String,
     pub secret_ref: SecretRef,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeMount {
     pub source: String,
@@ -471,7 +479,7 @@ pub struct VolumeMount {
     pub read_only: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortSpec {
     #[serde(default)]
@@ -480,7 +488,7 @@ pub struct PortSpec {
     pub protocol: PortProtocol,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExposeSpec {
     #[serde(default)]
@@ -492,7 +500,7 @@ pub struct ExposeSpec {
     pub bridge_port: Option<u16>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartPolicy {
     No,
@@ -501,7 +509,7 @@ pub enum RestartPolicy {
     UnlessStopped,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Healthcheck {
     pub command: Vec<String>,
@@ -511,7 +519,7 @@ pub struct Healthcheck {
     pub start_period_sec: u32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceLimits {
     #[serde(default)]
@@ -520,7 +528,7 @@ pub struct ServiceLimits {
     pub memory_mb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSpec {
     pub name: String,
@@ -549,21 +557,21 @@ pub struct ServiceSpec {
     pub depends_on: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkSpec {
     #[serde(default)]
     pub internal: bool,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RolloutStrategy {
     Recreate,
     StartFirst,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RolloutSpec {
     pub strategy: RolloutStrategy,
@@ -571,7 +579,7 @@ pub struct RolloutSpec {
     pub auto_rollback: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkloadSpecBody {
     pub runtime_id: Id,
@@ -582,7 +590,7 @@ pub struct WorkloadSpecBody {
     pub rollout: RolloutSpec,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkloadSpec {
     pub api_version: String,
@@ -593,7 +601,7 @@ pub struct WorkloadSpec {
 
 /// Everything a node should be running. Objects absent from the lists are
 /// torn down. Always a full snapshot, never a diff.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeDesiredState {
     pub node_id: Id,
@@ -693,6 +701,10 @@ pub enum ObjectKind {
 #[serde(rename_all = "camelCase")]
 pub struct ObjectStatus {
     pub id: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<Id>,
     pub kind: ObjectKind,
     pub node_id: Id,
     pub observed_generation: Generation,
@@ -882,6 +894,8 @@ mod tests {
     fn encodes_status_with_condition_status_pascal_case() {
         let status = ObjectStatus {
             id: "r1".to_string(),
+            project_id: None,
+            runtime_id: None,
             kind: ObjectKind::Runtime,
             node_id: "n1".to_string(),
             observed_generation: 1,
