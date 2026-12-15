@@ -293,6 +293,7 @@ impl LxcContainer {
     ) -> Result<Option<JobExecutionResult>> {
         let setup_command = concat!(
             "set -e; ",
+            "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ",
             "echo '[statix-agent] guest network diagnostics:'; ",
             "echo '[statix-agent] ip addr:'; ip addr || true; ",
             "echo '[statix-agent] ip route:'; ip route || true; ",
