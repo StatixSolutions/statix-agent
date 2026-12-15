@@ -7,7 +7,7 @@ use std::{
     fs,
     fs::File,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     time::{Duration, SystemTime},
 };
 
@@ -23,6 +23,24 @@ const PACKAGE: &str = "statix-agent-runtime";
 const NIX_FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/StatixSolutions/statix-agent/releases/latest";
+const DEFAULT_PROFILE_PRIORITY: i64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProfileElement {
+    name: String,
+    attr_path: Option<String>,
+    priority: i64,
+}
+
+impl ProfileElement {
+    fn is_agent_runtime(&self) -> bool {
+        self.name == PACKAGE
+            || self
+                .attr_path
+                .as_deref()
+                .is_some_and(|attr| attr.rsplit('.').next() == Some(PACKAGE))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,6 +366,22 @@ async fn run_target(mut operation: Option<UpdateOperation>, target: UpdateAgentS
     }
 
     tracing::info!("realizing agent profile generation");
+    let existing_runtime = match profile_runtime_elements(&profile) {
+        Ok(elements) => elements,
+        Err(error) => {
+            tracing::error!(?error, "failed to inspect agent profile");
+            return finish_operation(
+                &mut operation,
+                OpResultBody {
+                    op_id: operation_id.clone(),
+                    status: "failed".to_owned(),
+                    reason: Some("realization_failed".to_owned()),
+                    message: Some("failed to inspect agent Nix profile".to_owned()),
+                },
+            );
+        }
+    };
+    let priority = candidate_priority(&existing_runtime).to_string();
     let install = Command::new("nix")
         .env("PATH", nix_path())
         .args([
@@ -357,6 +391,8 @@ async fn run_target(mut operation: Option<UpdateOperation>, target: UpdateAgentS
             "install",
             "--profile",
             profile.as_str(),
+            "--priority",
+            priority.as_str(),
             &reference,
         ])
         .status()
@@ -453,6 +489,39 @@ async fn run_target(mut operation: Option<UpdateOperation>, target: UpdateAgentS
         );
     }
 
+    if !existing_runtime.is_empty() {
+        tracing::info!("removing superseded agent profile entries");
+        if let Err(error) = remove_profile_elements(&profile, &existing_runtime) {
+            tracing::error!(?error, "failed to remove superseded agent profile entries");
+            let rollback = rollback_profile(&profile)?;
+            let restore = Command::new("systemctl")
+                .args(["restart", "statix-agent.service"])
+                .status()
+                .context("failed to restart statix-agent.service after profile cleanup failure")?;
+            let rollback_confirmed = rollback && restore.success();
+            return finish_operation(
+                &mut operation,
+                OpResultBody {
+                    op_id: operation_id.clone(),
+                    status: "failed".to_owned(),
+                    reason: Some(
+                        if rollback_confirmed {
+                            "profile_cleanup_failed"
+                        } else {
+                            "rollback_failed"
+                        }
+                        .to_owned(),
+                    ),
+                    message: Some(if rollback_confirmed {
+                        "profile cleanup failed; previous generation was restored".to_owned()
+                    } else {
+                        "profile cleanup failed and rollback could not be confirmed".to_owned()
+                    }),
+                },
+            );
+        }
+    }
+
     tracing::info!(revision = %target.revision, "agent update succeeded");
     finish_operation(
         &mut operation,
@@ -479,6 +548,92 @@ fn rollback_profile(profile: &str) -> Result<bool> {
         .status()
         .context("failed to execute nix profile rollback")?
         .success())
+}
+
+fn profile_runtime_elements(profile: &str) -> Result<Vec<ProfileElement>> {
+    let output = Command::new("nix")
+        .env("PATH", nix_path())
+        .args([
+            NIX_FEATURES[0],
+            NIX_FEATURES[1],
+            "profile",
+            "list",
+            "--json",
+            "--profile",
+            profile,
+        ])
+        .output()
+        .context("failed to execute nix profile list")?;
+    let stdout = successful_output(output).context("nix profile list failed")?;
+    parse_profile_runtime_elements(&stdout)
+}
+
+fn parse_profile_runtime_elements(bytes: &[u8]) -> Result<Vec<ProfileElement>> {
+    let listing: serde_json::Value =
+        serde_json::from_slice(bytes).context("invalid nix profile list JSON")?;
+    let elements = listing
+        .get("elements")
+        .and_then(serde_json::Value::as_object)
+        .context("nix profile list JSON did not contain an elements object")?;
+
+    let mut runtimes = Vec::new();
+    for (name, value) in elements {
+        let attr_path = value
+            .get("attrPath")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let priority = value
+            .get("priority")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(DEFAULT_PROFILE_PRIORITY);
+        let element = ProfileElement {
+            name: name.clone(),
+            attr_path,
+            priority,
+        };
+        if element.is_agent_runtime() {
+            runtimes.push(element);
+        }
+    }
+    Ok(runtimes)
+}
+
+fn candidate_priority(elements: &[ProfileElement]) -> i64 {
+    elements
+        .iter()
+        .map(|element| element.priority)
+        .min()
+        .unwrap_or(DEFAULT_PROFILE_PRIORITY)
+        .saturating_sub(1)
+}
+
+fn successful_output(output: Output) -> Result<Vec<u8>> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim())
+    }
+}
+
+fn remove_profile_elements(profile: &str, elements: &[ProfileElement]) -> Result<()> {
+    if elements.is_empty() {
+        return Ok(());
+    }
+    let mut command = Command::new("nix");
+    command.env("PATH", nix_path()).args([
+        NIX_FEATURES[0],
+        NIX_FEATURES[1],
+        "profile",
+        "remove",
+        "--profile",
+        profile,
+    ]);
+    command.args(elements.iter().map(|element| element.name.as_str()));
+    let output = command
+        .output()
+        .context("failed to execute nix profile remove")?;
+    successful_output(output).context("nix profile remove failed")?;
+    Ok(())
 }
 
 fn finish_operation(operation: &mut Option<UpdateOperation>, result: OpResultBody) -> Result<()> {
@@ -582,5 +737,46 @@ mod tests {
         assert!(lease_expired("2000-01-01T00:00:00Z"));
         assert!(lease_expired("not-a-timestamp"));
         assert!(!lease_expired("2099-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn profile_runtime_parser_selects_runtime_entries_and_preserves_identity() {
+        let json = br#"{
+            "version": 3,
+            "elements": {
+                "statix-agent-runtime": {
+                    "attrPath": "packages.x86_64-linux.statix-agent-runtime",
+                    "priority": 5
+                },
+                "statix-agent-runtime-1": {
+                    "attrPath": "packages.x86_64-linux.statix-agent-runtime",
+                    "priority": 4
+                },
+                "curl": { "attrPath": "legacyPackages.x86_64-linux.curl", "priority": 5 }
+            }
+        }"#;
+        let elements = parse_profile_runtime_elements(json).unwrap();
+        assert_eq!(elements.len(), 2);
+        assert_eq!(elements[0].name, "statix-agent-runtime");
+        assert_eq!(elements[1].name, "statix-agent-runtime-1");
+        assert_eq!(elements[1].priority, 4);
+    }
+
+    #[test]
+    fn candidate_priority_is_below_existing_runtime_and_default() {
+        let elements = vec![
+            ProfileElement {
+                name: "statix-agent-runtime".to_owned(),
+                attr_path: None,
+                priority: 5,
+            },
+            ProfileElement {
+                name: "statix-agent-runtime-1".to_owned(),
+                attr_path: None,
+                priority: 3,
+            },
+        ];
+        assert_eq!(candidate_priority(&elements), 2);
+        assert_eq!(candidate_priority(&[]), DEFAULT_PROFILE_PRIORITY - 1);
     }
 }
