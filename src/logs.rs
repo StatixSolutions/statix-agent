@@ -249,7 +249,7 @@ fn next_record_id() -> String {
         .as_nanos()
         .min(u64::MAX as u128) as u64;
     let id = LAST_RECORD_ID
-        .fetch_update(
+        .try_update(
             AtomicOrdering::Relaxed,
             AtomicOrdering::Relaxed,
             |previous| Some(now.max(previous.saturating_add(1))),
