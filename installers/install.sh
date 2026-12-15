@@ -131,7 +131,8 @@ ReadWritePaths=$STATE_DIR
 WantedBy=multi-user.target
 EOF
   cat >/etc/sudoers.d/statix-agent <<EOF
-Defaults!$PROFILE/bin/statix-agent-lxc secure_path="$PROFILE/bin:/usr/bin:/bin"
+Defaults!$PROFILE/bin/statix-agent-lxc env_keep += "STATIX_AGENT_STATE_DIR STATE_DIRECTORY"
+Defaults!$PROFILE/bin/statix-agent-lxc secure_path="/usr/bin:/bin:$PROFILE/bin"
 $SERVICE_USER ALL=(root) NOPASSWD: $PROFILE/bin/statix-agent-lxc *
 $SERVICE_USER ALL=(root) NOPASSWD: /usr/bin/systemctl start statix-agent-update.service
 EOF
