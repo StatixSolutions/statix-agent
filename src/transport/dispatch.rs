@@ -218,6 +218,12 @@ fn apply_desired(
     last_desired: &mut Option<NodeDesiredState>,
     consoles: &ConsoleManager,
 ) {
+    if last_desired
+        .as_ref()
+        .is_some_and(|previous| state.generation < previous.generation)
+    {
+        return;
+    }
     if let Ok(sessions) = consoles.sessions.lock() {
         for (runtime_id, tx) in sessions.values() {
             if !state.runtimes.iter().any(|r| {
@@ -329,6 +335,19 @@ fn open_console(
         super::protocol::RuntimeType::Lxc
     ) {
         Some(("unsupported_runtime", "runtime is not an LXC container"))
+    } else if runtime.unwrap().spec.console.is_some() {
+        Some((
+            "unsupported_console_target",
+            "legacy SSH console targets are unsupported; remove the console target to use the local LXC console",
+        ))
+    } else if !matches!(
+        runtime.unwrap().spec.power,
+        super::protocol::PowerState::Running
+    ) {
+        Some((
+            "runtime_not_running",
+            "runtime is not desired to be running",
+        ))
     } else {
         None
     };

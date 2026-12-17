@@ -195,6 +195,10 @@ output.
 
 ## LXC consoles
 
+Legacy explicit SSH console targets are no longer supported. Remove the runtime's
+console target from desired state to use the local LXC PTY console, and verify
+the new console works before retiring any independently managed SSH access.
+
 LXC consoles use a host PTY and the installed privileged LXC helper to attach
 as the unprivileged `statix` user. They require a running LXC container, the
 helper and its configured sudo access; guest SSH, SSH keys and guest network

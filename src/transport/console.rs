@@ -117,6 +117,16 @@ fn run_blocking(
         session_id: id.clone(),
         runtime_id: open.runtime_id,
     }));
+    let (write_tx, write_rx) = std_mpsc::channel::<String>();
+    let (write_error_tx, write_error_rx) = std_mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(data) = write_rx.recv() {
+            if let Err(e) = writer.write_all(data.as_bytes()) {
+                let _ = write_error_tx.send(e);
+                break;
+            }
+        }
+    });
     let (read_tx, read_rx) = std_mpsc::channel();
     let reader_thread = std::thread::spawn(move || {
         let mut bytes = [0; 8192];
@@ -169,8 +179,7 @@ fn run_blocking(
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Data(data)) => {
-                if let Err(e) = writer.write_all(data.as_bytes()) {
-                    error(&tx, id, "pty_io_failed", e);
+                if write_tx.send(data).is_err() {
                     break;
                 }
             }
@@ -188,15 +197,18 @@ fn run_blocking(
             Ok(Command::Close) | Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
         }
+        if let Ok(e) = write_error_rx.try_recv() {
+            error(&tx, id, "pty_io_failed", e);
+            break;
+        }
         if !matches!(child.try_wait(), Ok(None)) || reader_thread.is_finished() {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
-    drop(writer);
+    drop(write_tx);
     drop(master);
-    let _ = reader_thread.join();
     while let Ok(data) = read_rx.try_recv() {
         let _ = tx.send(OutboundMessage::ConsoleData(ConsoleDataOutBody {
             session_id: id.clone(),
