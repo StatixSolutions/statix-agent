@@ -13,19 +13,15 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    sync::mpsc,
-};
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::logs;
 use crate::update;
 
 use super::protocol::{
-    ConsoleErrorBody, ConsoleOpenBody, ConsoleOpenedBody, IncomingMessage, LogQueryBody,
-    LogResultBody, NodeDesiredState, OpResultBody, OperationSpec,
+    ConsoleErrorBody, ConsoleOpenBody, IncomingMessage, LogQueryBody, LogResultBody,
+    NodeDesiredState, OpResultBody, OperationSpec,
 };
 use super::reconcile::{self, ReconcilePlan};
 use super::session::OutboundMessage;
@@ -37,19 +33,22 @@ pub enum HandleOutcome {
 
 #[derive(Clone, Default)]
 pub struct ConsoleManager {
-    sessions: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ConsoleCommand>>>>,
+    sessions:
+        Arc<Mutex<HashMap<String, (String, std::sync::mpsc::Sender<super::console::Command>)>>>,
     observed: Arc<Mutex<Vec<super::protocol::ObjectStatus>>>,
     reconcile_lock: Arc<tokio::sync::Mutex<()>>,
     desired_generation: Arc<AtomicU64>,
 }
 
-enum ConsoleCommand {
-    Data(String),
-    Resize(u16, u16),
-    Close,
-}
-
 impl ConsoleManager {
+    pub fn close_all(&self) {
+        if let Ok(sessions) = self.sessions.lock() {
+            for (_, tx) in sessions.values() {
+                let _ = tx.send(super::console::Command::Close);
+            }
+        }
+    }
+
     fn set_observed(&self, statuses: Vec<super::protocol::ObjectStatus>) {
         if let Ok(mut observed) = self.observed.lock() {
             *observed = statuses;
@@ -103,24 +102,24 @@ pub fn handle(
         }
         IncomingMessage::ConsoleData(data) => {
             if let Ok(sessions) = consoles.sessions.lock() {
-                if let Some(tx) = sessions.get(&data.session_id) {
-                    let _ = tx.send(ConsoleCommand::Data(data.data));
+                if let Some((_, tx)) = sessions.get(&data.session_id) {
+                    let _ = tx.send(super::console::Command::Data(data.data));
                 }
             }
             HandleOutcome::Continue
         }
         IncomingMessage::ConsoleResize(resize) => {
             if let Ok(sessions) = consoles.sessions.lock() {
-                if let Some(tx) = sessions.get(&resize.session_id) {
-                    let _ = tx.send(ConsoleCommand::Resize(resize.cols, resize.rows));
+                if let Some((_, tx)) = sessions.get(&resize.session_id) {
+                    let _ = tx.send(super::console::Command::Resize(resize.cols, resize.rows));
                 }
             }
             HandleOutcome::Continue
         }
         IncomingMessage::ConsoleClose(close) => {
             if let Ok(sessions) = consoles.sessions.lock() {
-                if let Some(tx) = sessions.get(&close.session_id) {
-                    let _ = tx.send(ConsoleCommand::Close);
+                if let Some((_, tx)) = sessions.get(&close.session_id) {
+                    let _ = tx.send(super::console::Command::Close);
                 }
             }
             HandleOutcome::Continue
@@ -219,6 +218,17 @@ fn apply_desired(
     last_desired: &mut Option<NodeDesiredState>,
     consoles: &ConsoleManager,
 ) {
+    if let Ok(sessions) = consoles.sessions.lock() {
+        for (runtime_id, tx) in sessions.values() {
+            if !state.runtimes.iter().any(|r| {
+                r.meta.id == *runtime_id
+                    && matches!(r.spec.runtime_type, super::protocol::RuntimeType::Lxc)
+                    && matches!(r.spec.power, super::protocol::PowerState::Running)
+            }) {
+                let _ = tx.send(super::console::Command::Close);
+            }
+        }
+    }
     let generation = state.generation;
     let block = reconcile::plan(&state).block;
     info!(generation, "applying desired state:\n{block}");
@@ -310,25 +320,28 @@ fn open_console(
     desired: Option<&NodeDesiredState>,
     manager: ConsoleManager,
 ) {
-    let runtime = desired.and_then(|state| {
-        state
-            .runtimes
-            .iter()
-            .find(|runtime| runtime.meta.id == open.runtime_id)
-    });
-    let target = runtime.and_then(|runtime| runtime.spec.console.clone());
-    if runtime.is_none() {
-        warn!(runtime_id = %open.runtime_id, "console requested for runtime missing from desired state");
+    let runtime =
+        desired.and_then(|state| state.runtimes.iter().find(|r| r.meta.id == open.runtime_id));
+    let failure = if super::execution::validate_id(&open.runtime_id).is_err() || runtime.is_none() {
+        Some(("runtime_not_found", "runtime is not in desired state"))
+    } else if !matches!(
+        runtime.unwrap().spec.runtime_type,
+        super::protocol::RuntimeType::Lxc
+    ) {
+        Some(("unsupported_runtime", "runtime is not an LXC container"))
+    } else {
+        None
+    };
+    if let Some((code, message)) = failure {
         let _ = outbound_tx.send(OutboundMessage::ConsoleError(ConsoleErrorBody {
             session_id: open.session_id,
-            code: "runtime_not_ssh_ready".into(),
-            message: "runtime has no SSH console target".into(),
+            code: code.into(),
+            message: message.into(),
         }));
         return;
     }
-
     let session_id = open.session_id.clone();
-    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (command_tx, command_rx) = std::sync::mpsc::channel();
     if let Ok(mut sessions) = manager.sessions.lock() {
         if sessions.contains_key(&session_id) {
             let _ = outbound_tx.send(OutboundMessage::ConsoleError(ConsoleErrorBody {
@@ -338,115 +351,16 @@ fn open_console(
             }));
             return;
         }
-        sessions.insert(session_id.clone(), command_tx);
+        sessions.insert(
+            session_id.clone(),
+            (open.runtime_id.clone(), command_tx.clone()),
+        );
     }
-
     tokio::spawn(async move {
-        let target = match target {
-            Some(target) => Some(target),
-            None => match super::execution::console_target(&open.runtime_id).await {
-                Ok(target) => target,
-                Err(error) => {
-                    warn!(runtime_id = %open.runtime_id, error = %error, "failed to resolve runtime SSH console target");
-                    None
-                }
-            },
-        };
-        let Some(target) = target else {
-            warn!(runtime_id = %open.runtime_id, "runtime has no configured or agent-managed SSH console target");
-            let _ = outbound_tx.send(OutboundMessage::ConsoleError(ConsoleErrorBody {
-                session_id: session_id.clone(),
-                code: "runtime_not_ssh_ready".into(),
-                message: "runtime has no SSH console target; check agent runtime logs".into(),
-            }));
-            if let Ok(mut sessions) = manager.sessions.lock() {
-                sessions.remove(&session_id);
-            }
-            return;
-        };
-        let mut command = Command::new("ssh");
-        command
-            .arg("-tt")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("StrictHostKeyChecking=yes")
-            .arg("-i")
-            .arg(&target.identity_file);
-        if let Some(known_hosts) = &target.known_hosts_file {
-            command
-                .arg("-o")
-                .arg(format!("UserKnownHostsFile={known_hosts}"));
-        }
-        command
-            .arg("-p")
-            .arg(target.port.to_string())
-            .arg(format!("{}@{}", target.user, target.host))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let Ok(mut child) = command.spawn() else {
-            let _ = outbound_tx.send(OutboundMessage::ConsoleError(ConsoleErrorBody {
-                session_id: session_id.clone(),
-                code: "ssh_start_failed".into(),
-                message: "failed to start ssh client".into(),
-            }));
-            if let Ok(mut sessions) = manager.sessions.lock() {
-                sessions.remove(&session_id);
-            }
-            return;
-        };
-        let mut stdin = child.stdin.take().expect("console stdin configured");
-        let mut stdout = child.stdout.take().expect("console stdout configured");
-        let _ = outbound_tx.send(OutboundMessage::ConsoleOpened(ConsoleOpenedBody {
-            session_id: session_id.clone(),
-            runtime_id: open.runtime_id,
-        }));
-        let read_tx = outbound_tx.clone();
-        let read_session = session_id.clone();
-        let reader = tokio::spawn(async move {
-            let mut buf = vec![0u8; 8192];
-            loop {
-                match stdout.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let _ = read_tx.send(OutboundMessage::ConsoleData(
-                            crate::transport::protocol::ConsoleDataOutBody {
-                                session_id: read_session.clone(),
-                                data: String::from_utf8_lossy(&buf[..n]).into_owned(),
-                            },
-                        ));
-                    }
-                }
-            }
-        });
-        while let Some(input) = command_rx.recv().await {
-            match input {
-                ConsoleCommand::Data(data) => {
-                    if stdin.write_all(data.as_bytes()).await.is_err() {
-                        break;
-                    }
-                }
-                ConsoleCommand::Resize(cols, rows) => {
-                    let _ = (cols, rows); /* ssh -tt has no portable resize API; future PTY backend will apply it. */
-                }
-                ConsoleCommand::Close => {
-                    let _ = child.kill().await;
-                    break;
-                }
-            }
-        }
-        let _ = child.kill().await;
-        let _ = reader.await;
+        super::console::run(open, outbound_tx, command_rx, command_tx).await;
         if let Ok(mut sessions) = manager.sessions.lock() {
             sessions.remove(&session_id);
         }
-        let _ = outbound_tx.send(OutboundMessage::ConsoleClose(
-            crate::transport::protocol::ConsoleCloseBody {
-                session_id,
-                reason: Some("ssh session closed".into()),
-            },
-        ));
     });
 }
 
@@ -462,6 +376,30 @@ mod tests {
             runtimes: Vec::new(),
             workloads: Vec::new(),
         }
+    }
+
+    #[test]
+    fn console_rejects_missing_and_invalid_runtime_ids() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let manager = ConsoleManager::default();
+        for runtime_id in ["missing", "../invalid"] {
+            open_console(
+                ConsoleOpenBody {
+                    session_id: runtime_id.into(),
+                    runtime_id: runtime_id.into(),
+                    cols: 80,
+                    rows: 24,
+                },
+                tx.clone(),
+                Some(&empty_state()),
+                manager.clone(),
+            );
+            match rx.try_recv().unwrap() {
+                OutboundMessage::ConsoleError(error) => assert_eq!(error.code, "runtime_not_found"),
+                _ => panic!("expected console error"),
+            }
+        }
+        assert!(manager.sessions.lock().unwrap().is_empty());
     }
 
     #[test]

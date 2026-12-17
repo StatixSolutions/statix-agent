@@ -478,8 +478,7 @@ fn pending_status(
 }
 
 fn runtime_status(runtime: &RuntimeSpec) -> ObjectStatus {
-    let ready = matches!(runtime.spec.power, super::protocol::PowerState::Running)
-        && runtime.spec.console.is_some();
+    let ready = false;
     ObjectStatus {
         id: runtime.meta.id.clone(),
         project_id: Some(runtime.meta.project_id.clone()),
@@ -489,7 +488,7 @@ fn runtime_status(runtime: &RuntimeSpec) -> ObjectStatus {
         observed_generation: runtime.meta.generation,
         phase: if ready { Phase::Ready } else { Phase::Pending },
         conditions: vec![Condition {
-            condition_type: "SSHConsole".to_string(),
+            condition_type: "Available".to_string(),
             status: if ready {
                 ConditionStatus::True
             } else {
@@ -505,9 +504,9 @@ fn runtime_status(runtime: &RuntimeSpec) -> ObjectStatus {
             ),
             message: Some(
                 if ready {
-                    "SSH console target is available"
+                    "runtime is available"
                 } else {
-                    "runtime has no SSH console target"
+                    "runtime has not yet been observed"
                 }
                 .to_string(),
             ),
@@ -630,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_runtime_ssh_status_and_rejects_workloads() {
+    fn plans_runtime_status_and_rejects_workloads() {
         let state = NodeDesiredState {
             node_id: "n1".to_string(),
             generation: 3,
@@ -816,37 +815,64 @@ mod tests {
                 .clone()
                 .expect("Docker should report a container ID");
 
-            let target = super::super::execution::console_target(&runtime_id)
+            // Exercise the same PTY backend used by the transport.
+            let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (input_tx, input_rx) = std::sync::mpsc::channel();
+            let console = tokio::spawn(super::super::console::run(
+                super::super::protocol::ConsoleOpenBody {
+                    session_id: "vm-console".into(),
+                    runtime_id: runtime_id.clone(),
+                    cols: 91,
+                    rows: 31,
+                },
+                out_tx,
+                input_rx,
+                input_tx.clone(),
+            ));
+            let opened = tokio::time::timeout(std::time::Duration::from_secs(30), out_rx.recv())
                 .await?
-                .expect("running LXC should have an SSH console target");
-            let ssh_output = tokio::process::Command::new("ssh")
-                .args([
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "StrictHostKeyChecking=yes",
-                    "-i",
-                ])
-                .arg(&target.identity_file)
-                .arg("-o")
-                .arg(format!(
-                    "UserKnownHostsFile={}",
-                    target
-                        .known_hosts_file
-                        .as_deref()
-                        .expect("known hosts file")
-                ))
-                .arg("-p")
-                .arg(target.port.to_string())
-                .arg(format!("{}@{}", target.user, target.host))
-                .arg("true")
-                .output()
-                .await?;
-            assert!(
-                ssh_output.status.success(),
-                "SSH console login failed: {}",
-                String::from_utf8_lossy(&ssh_output.stderr)
-            );
+                .ok_or_else(|| anyhow::anyhow!("console channel closed"))?;
+            assert!(matches!(
+                opened,
+                super::super::session::OutboundMessage::ConsoleOpened(_)
+            ));
+            input_tx.send(super::super::console::Command::Data(
+                "whoami; tty; stty size; echo PTY_CHECK_DONE\n".into(),
+            ))?;
+            let mut output = String::new();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while let Some(message) = out_rx.recv().await {
+                    if let super::super::session::OutboundMessage::ConsoleData(data) = message {
+                        output.push_str(&data.data);
+                        if output.contains("\r\nPTY_CHECK_DONE\r\n") {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await?;
+            assert!(output.contains("statix\r\n"), "{output}");
+            assert!(output.contains("/dev/pts/"), "{output}");
+            assert!(output.contains("31 91"), "{output}");
+            input_tx.send(super::super::console::Command::Resize(101, 41))?;
+            input_tx.send(super::super::console::Command::Data(
+                "stty size; exit\n".into(),
+            ))?;
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while let Some(message) = out_rx.recv().await {
+                    match message {
+                        super::super::session::OutboundMessage::ConsoleData(data) => {
+                            output.push_str(&data.data)
+                        }
+                        super::super::session::OutboundMessage::ConsoleClose(_) => break,
+                        _ => {}
+                    }
+                }
+            })
+            .await?;
+            assert!(output.contains("41 101"), "{output}");
+            console.await?;
+            assert!(!state_dir.join("consoles").join(&runtime_id).exists());
 
             let persisted = load_desired_state_from(&state_dir).await.unwrap();
             assert_eq!(persisted.generation, 1);
