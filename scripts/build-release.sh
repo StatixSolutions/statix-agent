@@ -8,7 +8,7 @@ out="${OUTPUT_ROOT:-dist}/upload"
 mkdir -p "$out"
 
 if [[ -n "${GIT_TAG:-}" ]]; then
-  version="${GIT_TAG#v}"
+  version="$GIT_TAG"
   commit="${GIT_SHA:-unknown}"
   built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '{\n  "version": "%s",\n  "commit": "%s",\n  "builtAt": "%s"\n}\n' \
