@@ -8,6 +8,7 @@
 //! `apps/node-controller/node_modules/@statix/node-controller-contract` for
 //! the canonical schema it's ported from.
 
+mod console;
 pub mod dispatch;
 pub mod execution;
 pub mod protocol;

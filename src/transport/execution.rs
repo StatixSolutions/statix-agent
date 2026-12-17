@@ -1,4 +1,4 @@
-use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
+use std::{collections::HashMap, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::protocol::{
-    ConsoleTarget, ContainerHealth, ContainerState, NetworkSpec, PortProtocol, RuntimeSpec,
-    ServiceSpec, ServiceStatus, WorkloadSpec,
+    ContainerHealth, ContainerState, NetworkSpec, PortProtocol, RuntimeSpec, ServiceSpec,
+    ServiceStatus, WorkloadSpec,
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 15);
@@ -104,33 +104,12 @@ pub async fn reconcile_runtime(runtime: &RuntimeSpec) -> Result<RuntimeObservati
 
     ensure_docker(&name).await?;
 
-    let address = runtime_ipv4(&name).await?.to_string();
-    ensure_runtime_console(&runtime.meta.id, &name, &address).await?;
+    ensure_runtime_user(&name).await?;
+    let address = runtime_ipv4(&name).await.ok().map(|ip| ip.to_string());
     Ok(RuntimeObservation {
         ready: true,
-        address: Some(address),
+        address,
     })
-}
-
-/// Return the agent-managed SSH target for a running LXC runtime.
-pub async fn console_target(runtime_id: &str) -> Result<Option<ConsoleTarget>> {
-    validate_id(runtime_id)?;
-    let directory = console_state_dir(runtime_id)?;
-    let identity_file = directory.join("id_ed25519");
-    let known_hosts_file = directory.join("known_hosts");
-    if !tokio::fs::try_exists(&identity_file).await?
-        || !tokio::fs::try_exists(&known_hosts_file).await?
-    {
-        return Ok(None);
-    }
-    let address = runtime_ipv4(&runtime_name(runtime_id)).await?.to_string();
-    Ok(Some(ConsoleTarget {
-        host: address,
-        port: 22,
-        user: "statix".into(),
-        identity_file: identity_file.to_string_lossy().into_owned(),
-        known_hosts_file: Some(known_hosts_file.to_string_lossy().into_owned()),
-    }))
 }
 
 fn console_state_dir(runtime_id: &str) -> Result<std::path::PathBuf> {
@@ -138,67 +117,15 @@ fn console_state_dir(runtime_id: &str) -> Result<std::path::PathBuf> {
     Ok(agent_state_dir()?.join("consoles").join(runtime_id))
 }
 
-async fn ensure_runtime_console(runtime_id: &str, name: &str, address: &str) -> Result<()> {
-    let directory = console_state_dir(runtime_id)?;
-    tokio::fs::create_dir_all(&directory).await?;
-    tokio::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).await?;
-
-    let identity_file = directory.join("id_ed25519");
-    let public_key_file = directory.join("id_ed25519.pub");
-    if !tokio::fs::try_exists(&identity_file).await? {
-        let output = Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-            .arg(&identity_file)
-            .output()
-            .await
-            .context("start ssh-keygen for runtime console")?;
-        if !output.status.success() {
-            bail!(
-                "ssh-keygen failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-    }
-    tokio::fs::set_permissions(&identity_file, std::fs::Permissions::from_mode(0o600)).await?;
-    let public_key = tokio::fs::read_to_string(&public_key_file).await?;
-    let guest_script = format!(
-        "set -eu; \
-         export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; \
-         if ! command -v useradd >/dev/null; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y passwd; fi; \
-         if ! id statix >/dev/null 2>&1; then useradd --create-home --shell /bin/bash statix; fi; \
-         if ! command -v sshd >/dev/null 2>&1; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server; fi; \
-         install -d -o statix -g statix -m 0700 /home/statix/.ssh; \
-         printf '%s\\n' {} > /home/statix/.ssh/authorized_keys; \
-         chown statix:statix /home/statix/.ssh/authorized_keys; chmod 0600 /home/statix/.ssh/authorized_keys; \
-         install -d -m 0755 /etc/ssh/sshd_config.d; \
-         printf '%s\\n' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'PermitRootLogin no' 'AllowUsers statix' > /etc/ssh/sshd_config.d/90-statix-console.conf; \
-         systemctl enable ssh; systemctl restart ssh",
-        shell_quote(public_key.trim()),
-    );
+async fn ensure_runtime_user(name: &str) -> Result<()> {
+    let script = "set -eu; export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; if ! command -v useradd >/dev/null; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y passwd; fi; if ! id statix >/dev/null 2>&1; then useradd --create-home --shell /bin/bash statix; fi";
     let output = run(runtime_command(
         "lxc-attach",
         name,
-        &["--".into(), "bash".into(), "-lc".into(), guest_script],
+        &["--".into(), "bash".into(), "-lc".into(), script.into()],
     ))
     .await?;
-    ensure_success(&output, "provision runtime SSH console")?;
-
-    let host_key = run(runtime_command(
-        "lxc-attach",
-        name,
-        &[
-            "--".into(),
-            "cat".into(),
-            "/etc/ssh/ssh_host_ed25519_key.pub".into(),
-        ],
-    ))
-    .await?;
-    ensure_success(&host_key, "read runtime SSH host key")?;
-    let host_key = String::from_utf8_lossy(&host_key.stdout);
-    let known_hosts = directory.join("known_hosts");
-    tokio::fs::write(&known_hosts, format!("{address} {}\n", host_key.trim())).await?;
-    tokio::fs::set_permissions(&known_hosts, std::fs::Permissions::from_mode(0o600)).await?;
-    Ok(())
+    ensure_success(&output, "provision runtime user")
 }
 
 pub async fn reconcile_workload(workload: &WorkloadSpec) -> Result<WorkloadObservation> {
@@ -486,7 +413,7 @@ fn lxc_arch() -> &'static str {
     }
 }
 
-fn validate_id(id: &str) -> Result<()> {
+pub(super) fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || !id
             .bytes()
@@ -497,7 +424,7 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn runtime_name(id: &str) -> String {
+pub(super) fn runtime_name(id: &str) -> String {
     format!("statix-{id}")
 }
 

@@ -209,6 +209,13 @@ async fn run_once(
 
     let mut last_desired: Option<NodeDesiredState> = reconcile::load_desired_state().await;
     let console_manager = dispatch::ConsoleManager::default();
+    struct ConsoleCleanup(dispatch::ConsoleManager);
+    impl Drop for ConsoleCleanup {
+        fn drop(&mut self) {
+            self.0.close_all();
+        }
+    }
+    let _console_cleanup = ConsoleCleanup(console_manager.clone());
     let mut resync_tick = interval(Duration::from_secs(u64::from(welcome.resync_sec)));
     resync_tick.tick().await; // first tick fires immediately; consume it
 

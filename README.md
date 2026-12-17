@@ -192,3 +192,21 @@ archive new log lines in the control-plane database. Files rotate at 100 MiB
 and are kept for seven days. Runtime and deployment commands include their
 resource ID so the infrastructure view can request the relevant retained
 output.
+
+## LXC consoles
+
+Legacy explicit SSH console targets are no longer supported. Remove the runtime's
+console target from desired state to use the local LXC PTY console, and verify
+the new console works before retiring any independently managed SSH access.
+
+LXC consoles use a host PTY and the installed privileged LXC helper to attach
+as the unprivileged `statix` user. They require a running LXC container, the
+helper and its configured sudo access; guest SSH, SSH keys and guest network
+connectivity are not required. The console uses the existing agent transport.
+
+Upgrades leave existing guest SSH packages, configuration and authorized keys
+in place. If those were created by an older agent and are no longer needed,
+review any independently managed SSH access before manually removing the
+`90-statix-console.conf` configuration, the relevant authorized key, and any
+unneeded SSH packages. Legacy agent console credentials are removed when the
+runtime is destroyed.
