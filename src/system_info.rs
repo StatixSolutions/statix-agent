@@ -368,7 +368,7 @@ mod tests {
     use super::{normalize_mac_address, parse_version_metadata, resolve_agent_version};
 
     #[test]
-    fn agent_version_uses_trimmed_release_metadata() {
+    fn agent_version_preserves_full_release_tag() {
         let metadata = parse_version_metadata(
             r#"{"version":" v1.2.3 ","commit":" abc ","builtAt":" 2026-09-15 "}"#,
         )
