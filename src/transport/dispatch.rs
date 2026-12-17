@@ -18,7 +18,7 @@ use tokio::{
     process::Command,
     sync::mpsc,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::logs;
 use crate::update;
