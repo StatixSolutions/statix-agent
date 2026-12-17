@@ -162,6 +162,25 @@ journal output. It requires access to GitHub release metadata and the Nix
 binary cache. Orchestration-issued updates continue to use the exact revision
 provided by the `update_agent` operation.
 
+### Recover from a profile priority conflict on older installations
+
+The update service runs the worker in the installed profile. Workers before
+v0.18.2 can fail to install their own fix when Nix reports conflicting files
+and suggests priorities 4 and 6. On a standalone host with the default paths,
+run the v0.18.4 worker once while the update service is idle and no operations
+are queued. It uses the normal health check, rollback and profile cleanup.
+
+```bash
+sudo /nix/var/nix/profiles/default/bin/nix --extra-experimental-features 'nix-command flakes' \
+  shell 'github:StatixSolutions/statix-agent/ef8f96dc7755d3e74b5a50ad25fa6a2e8ee1a9f0#statix-agent-runtime' \
+  --command env STATIX_AGENT_STATE_DIR=/var/lib/statix-agent \
+  STATIX_AGENT_PROFILE=/nix/var/nix/profiles/statix-agent statix-agent update-worker
+```
+
+The revision pins the recovery worker. With an empty queue it installs the
+latest GitHub release. Look for `agent update succeeded`, then use
+`statix-agent update` for subsequent updates.
+
 Job stdout and stderr are retained in the agent-owned spool described below;
 they are not forwarded to or archived by the server. Agent diagnostics are
 bounded and common secret arguments are redacted.

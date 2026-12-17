@@ -163,6 +163,8 @@ async fn ensure_runtime_console(runtime_id: &str, name: &str, address: &str) -> 
     let public_key = tokio::fs::read_to_string(&public_key_file).await?;
     let guest_script = format!(
         "set -eu; \
+         export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; \
+         if ! command -v useradd >/dev/null; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y passwd; fi; \
          if ! id statix >/dev/null 2>&1; then useradd --create-home --shell /bin/bash statix; fi; \
          if ! command -v sshd >/dev/null 2>&1; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server; fi; \
          install -d -o statix -g statix -m 0700 /home/statix/.ssh; \
@@ -353,10 +355,13 @@ async fn ensure_lxc_network() -> Result<()> {
 async fn provision_docker(name: &str) -> Result<()> {
     let script = concat!(
         "set -eu; ",
+        "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ",
         "command -v apt-get >/dev/null || { echo 'Docker workloads currently require an apt-based runtime' >&2; exit 1; }; ",
+        "apt-get update; ",
+        "if ! command -v useradd >/dev/null || ! command -v usermod >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get install -y passwd; fi; ",
         "if ! id statix >/dev/null 2>&1; then useradd --create-home --shell /bin/bash statix; fi; ",
         "install -d -o statix -g statix -m 0755 /home/statix/docker; ",
-        "apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2; ",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2; ",
         "install -d /etc/docker; printf '%s\\n' '{\"storage-driver\":\"vfs\"}' > /etc/docker/daemon.json; ",
         "systemctl enable --now docker; systemctl restart docker; usermod --append --groups docker statix; docker info >/dev/null"
     );
