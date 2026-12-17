@@ -381,20 +381,23 @@ async fn run_target(mut operation: Option<UpdateOperation>, target: UpdateAgentS
             );
         }
     };
+    tracing::info!(profile = %profile, existing_runtime = ?existing_runtime, "inspected agent profile entries");
     let priority = candidate_priority(&existing_runtime).to_string();
+    let args = [
+        NIX_FEATURES[0],
+        NIX_FEATURES[1],
+        "profile",
+        "install",
+        "--profile",
+        profile.as_str(),
+        "--priority",
+        priority.as_str(),
+        reference.as_str(),
+    ];
+    tracing::info!(priority = %priority, args = ?args, "installing agent profile entry");
     let install = Command::new("nix")
         .env("PATH", nix_path())
-        .args([
-            NIX_FEATURES[0],
-            NIX_FEATURES[1],
-            "profile",
-            "install",
-            "--profile",
-            profile.as_str(),
-            "--priority",
-            priority.as_str(),
-            &reference,
-        ])
+        .args(args)
         .status()
         .context("failed to execute nix profile install")?;
     if !install.success() {
