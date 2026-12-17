@@ -250,7 +250,7 @@ fn spawn_log_query(query: LogQueryBody, outbound_tx: mpsc::UnboundedSender<Outbo
         cursor,
         limit,
     } = query;
-    info!(
+    debug!(
         request_id = %request_id,
         scope = scope.as_deref().unwrap_or("-"),
         resource_id = resource_id.as_deref().unwrap_or("-"),
