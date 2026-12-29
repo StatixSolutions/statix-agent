@@ -92,7 +92,8 @@ fn run_blocking(
             &[
                 "--".into(),
                 "su".into(),
-                "-".into(),
+                "--pty".into(),
+                "-l".into(),
                 "statix".into(),
                 "-c".into(),
                 "export TERM=xterm-256color; exec /bin/bash -l".into(),
