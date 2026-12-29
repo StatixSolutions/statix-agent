@@ -15,13 +15,6 @@
 //! `payload`), `logs.query` (server -> agent), `logs.result` and
 //! `logs.capabilities` (agent -> server). The contract package needs matching
 //! schemas before the gateway will act on them.
-//!
-//! The desired-state model (`ServiceSpec`, `Healthcheck`, `RolloutSpec`, …)
-//! and the status model's unused `Phase`/`ContainerState`/etc. variants are
-//! deserialized/serialized in full for wire fidelity even though
-//! `transport::reconcile` only reads a handful of fields so far (it
-//! doesn't execute anything yet, so most of this has nothing to act on)
-//! hence the module-wide allow below rather than scattering it per field.
 
 #![allow(dead_code)]
 
@@ -449,165 +442,14 @@ pub struct RuntimeSpec {
     pub spec: RuntimeSpecBody,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PortProtocol {
-    Tcp,
-    Udp,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretRef {
-    pub id: Id,
-    pub key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretMount {
-    pub env: String,
-    pub secret_ref: SecretRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolumeMount {
-    pub source: String,
-    pub target: String,
-    #[serde(default)]
-    pub read_only: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PortSpec {
-    #[serde(default)]
-    pub name: Option<String>,
-    pub container: u16,
-    pub protocol: PortProtocol,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExposeSpec {
-    #[serde(default)]
-    pub target_port: Option<u16>,
-    pub protocol: PortProtocol,
-    #[serde(default)]
-    pub bridge_ip: Option<String>,
-    #[serde(default)]
-    pub bridge_port: Option<u16>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RestartPolicy {
-    No,
-    OnFailure,
-    Always,
-    UnlessStopped,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Healthcheck {
-    pub command: Vec<String>,
-    pub interval_sec: u32,
-    pub timeout_sec: u32,
-    pub retries: u32,
-    pub start_period_sec: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceLimits {
-    #[serde(default)]
-    pub cpu: Option<f64>,
-    #[serde(default)]
-    pub memory_mb: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceSpec {
-    pub name: String,
-    pub image: String,
-    #[serde(default)]
-    pub command: Option<Vec<String>>,
-    #[serde(default)]
-    pub entrypoint: Option<Vec<String>>,
-    #[serde(default)]
-    pub env: HashMap<String, String>,
-    #[serde(default)]
-    pub secrets: Vec<SecretMount>,
-    #[serde(default)]
-    pub mounts: Vec<VolumeMount>,
-    #[serde(default)]
-    pub ports: Vec<PortSpec>,
-    #[serde(default)]
-    pub expose: Option<ExposeSpec>,
-    pub networks: Vec<String>,
-    pub restart: RestartPolicy,
-    #[serde(default)]
-    pub healthcheck: Option<Healthcheck>,
-    #[serde(default)]
-    pub limits: Option<ServiceLimits>,
-    #[serde(default)]
-    pub depends_on: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkSpec {
-    #[serde(default)]
-    pub internal: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RolloutStrategy {
-    Recreate,
-    StartFirst,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RolloutSpec {
-    pub strategy: RolloutStrategy,
-    pub health_timeout_sec: u32,
-    pub auto_rollback: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkloadSpecBody {
-    pub runtime_id: Id,
-    pub engine: String, // always "docker" today; room for others later
-    pub definition_revision: u64,
-    pub networks: HashMap<String, NetworkSpec>,
-    pub services: Vec<ServiceSpec>,
-    pub rollout: RolloutSpec,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkloadSpec {
-    pub api_version: String,
-    pub kind: String,
-    pub meta: ObjectMeta,
-    pub spec: WorkloadSpecBody,
-}
-
 /// Everything a node should be running. Objects absent from the lists are
 /// torn down. Always a full snapshot, never a diff.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeDesiredState {
     pub node_id: Id,
     pub generation: Generation,
     pub runtimes: Vec<RuntimeSpec>,
-    pub workloads: Vec<WorkloadSpec>,
 }
 
 // ─── status: what the node actually observed ──────────────────────────────
@@ -643,46 +485,6 @@ pub struct Condition {
     pub last_transition_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ContainerState {
-    Created,
-    Running,
-    Restarting,
-    Exited,
-    Dead,
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ContainerHealth {
-    Healthy,
-    Unhealthy,
-    Starting,
-    None,
-}
-
-/// Not populated this pass (no real observation yet — see reconcile.rs), but
-/// modeled so ObjectStatus's shape is complete and ready for it.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceStatus {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub container_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_digest: Option<String>,
-    pub state: ContainerState,
-    pub health: ContainerHealth,
-    pub restart_count: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    pub oom_killed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<Timestamp>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastError {
@@ -694,7 +496,6 @@ pub struct LastError {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub enum ObjectKind {
     Runtime,
-    Workload,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -710,8 +511,6 @@ pub struct ObjectStatus {
     pub observed_generation: Generation,
     pub phase: Phase,
     pub conditions: Vec<Condition>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub services: Option<Vec<ServiceStatus>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<LastError>,
     pub reported_at: Timestamp,
@@ -851,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_desired_state_with_a_runtime_and_workload() {
+    fn decodes_desired_state_with_a_runtime() {
         let raw = r#"{
             "v": 2, "type": "desired", "id": "1", "ts": 0,
             "body": {
@@ -861,19 +660,6 @@ mod tests {
                     "apiVersion": "statix.node/v1", "kind": "Runtime",
                     "meta": {"id": "r1", "projectId": "p1", "nodeId": "n1", "generation": 1, "labels": {}},
                     "spec": {"type": "lxc", "image": "ubuntu:24.04", "resources": {"cpu": 2, "memoryMb": 4096, "diskGb": 20}, "power": "running"}
-                }],
-                "workloads": [{
-                    "apiVersion": "statix.node/v1", "kind": "Workload",
-                    "meta": {"id": "w1", "projectId": "p1", "nodeId": "n1", "generation": 1, "labels": {}},
-                    "spec": {
-                        "runtimeId": "r1", "engine": "docker", "definitionRevision": 7,
-                        "networks": {"default": {"internal": false}},
-                        "services": [{
-                            "name": "api", "image": "nginx:1.27", "env": {}, "secrets": [], "mounts": [],
-                            "ports": [], "networks": ["default"], "restart": "unless-stopped", "dependsOn": []
-                        }],
-                        "rollout": {"strategy": "recreate", "healthTimeoutSec": 120, "autoRollback": true}
-                    }
                 }]
             }
         }"#;
@@ -881,9 +667,9 @@ mod tests {
         let IncomingMessage::Desired(state) = decode(raw).unwrap() else {
             panic!("expected a Desired message");
         };
+        assert!(decode(&raw.replace(r#""runtimes":"#, r#""workloads": [], "runtimes":"#)).is_err());
         assert_eq!(state.generation, 3);
         assert_eq!(state.runtimes.len(), 1);
-        assert_eq!(state.workloads[0].spec.services[0].image, "nginx:1.27");
         assert!(matches!(
             state.runtimes[0].spec.runtime_type,
             RuntimeType::Lxc
@@ -907,7 +693,6 @@ mod tests {
                 message: None,
                 last_transition_at: "2026-01-01T00:00:00Z".to_string(),
             }],
-            services: None,
             last_error: None,
             reported_at: "2026-01-01T00:00:00Z".to_string(),
         };

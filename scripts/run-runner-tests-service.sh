@@ -7,8 +7,8 @@ if [ -n "$filter" ]; then
     test_args="$filter --ignored --test-threads=1 --nocapture"
     expected='running 1 test'
 else
-    test_args='jobs::runners::integration_tests:: --ignored --test-threads=1 --nocapture'
-    expected='running 4 tests'
+    test_args='vm_reconciles_lxc_lifecycle_idempotently --ignored --test-threads=1 --nocapture'
+    expected='running 1 test'
 fi
 
 # Stop distro-managed LXC networking so the agent exercises its own setup.
@@ -32,8 +32,6 @@ Type=oneshot
 Restart=no
 ExecStart=
 ExecStart=/opt/statix/runner-tests $test_args
-Environment=STATIX_MICROVM_TEST_IMAGE=/fixtures/test.qcow2
-Environment=STATIX_RUNNER_TEST_SYSTEMD=1
 Environment=STATIX_VERBOSE_LOGS=1
 Environment=STATIX_LXC_HELPER_PATH=/usr/local/libexec/statix-agent-lxc
 NoNewPrivileges=no

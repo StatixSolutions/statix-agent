@@ -2,12 +2,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-fixture=$(realpath "${STATIX_MICROVM_TEST_IMAGE:-$PWD/.cache/statix-agent/microvm-test.qcow2}")
-test -s "$fixture"
 docker build -f docker/runner-tests.Dockerfile -t statix-agent-runner-tests .
-container=$(docker run --detach --rm --privileged --device /dev/kvm \
+container=$(docker run --detach --rm --privileged \
     --cgroupns=private --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
-    --mount "type=bind,src=$fixture,dst=/fixtures/test.qcow2,readonly" \
     statix-agent-runner-tests)
 trap 'docker rm --force "$container" >/dev/null' EXIT
 

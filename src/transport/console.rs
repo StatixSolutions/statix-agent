@@ -6,7 +6,7 @@ use super::{
     },
     session::OutboundMessage,
 };
-use crate::jobs::runners::container::lxc::runtime_command;
+use crate::lxc::runtime_command;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},

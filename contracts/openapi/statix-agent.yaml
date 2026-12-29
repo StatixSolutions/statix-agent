@@ -387,12 +387,12 @@ components:
         retryAfterMs: { type: integer, format: int64, minimum: 0 }
     NodeDesiredState:
       type: object
-      required: [nodeId, generation, runtimes, workloads]
+      required: [nodeId, generation, runtimes]
+      additionalProperties: false
       properties:
         nodeId: { $ref: '#/components/schemas/Id' }
         generation: { $ref: '#/components/schemas/Generation' }
         runtimes: { type: array, items: { $ref: '#/components/schemas/RuntimeSpec' } }
-        workloads: { type: array, items: { $ref: '#/components/schemas/WorkloadSpec' } }
     ObjectMeta:
       type: object
       required: [id, projectId, nodeId, generation]
@@ -431,108 +431,16 @@ components:
             resources: { $ref: '#/components/schemas/Resources' }
             power: { type: string, enum: [running, stopped] }
             console: { $ref: '#/components/schemas/ConsoleTarget' }
-    WorkloadSpec:
-      type: object
-      required: [apiVersion, kind, meta, spec]
-      properties:
-        apiVersion: { const: statix.node/v1 }
-        kind: { const: Workload }
-        meta: { $ref: '#/components/schemas/ObjectMeta' }
-        spec:
-          type: object
-          required: [runtimeId, engine, definitionRevision, networks, services, rollout]
-          properties:
-            runtimeId: { $ref: '#/components/schemas/Id' }
-            engine: { const: docker }
-            definitionRevision: { $ref: '#/components/schemas/Generation' }
-            networks:
-              type: object
-              additionalProperties:
-                type: object
-                required: [internal]
-                properties: { internal: { type: boolean } }
-            services: { type: array, minItems: 1, items: { $ref: '#/components/schemas/ServiceSpec' } }
-            rollout:
-              type: object
-              required: [strategy, healthTimeoutSec, autoRollback]
-              properties:
-                strategy: { type: string, enum: [recreate, start-first] }
-                healthTimeoutSec: { type: integer, minimum: 1 }
-                autoRollback: { type: boolean }
-    ServiceSpec:
-      type: object
-      required: [name, image, env, secrets, mounts, ports, networks, restart, dependsOn]
-      properties:
-        name: { type: string, minLength: 1 }
-        image: { type: string, minLength: 1 }
-        command: { type: array, items: { type: string } }
-        entrypoint: { type: array, items: { type: string } }
-        env: { type: object, additionalProperties: { type: string } }
-        secrets:
-          type: array
-          items:
-            type: object
-            required: [env, secretRef]
-            properties:
-              env: { type: string, minLength: 1 }
-              secretRef:
-                type: object
-                required: [id, key]
-                properties: { id: { $ref: '#/components/schemas/Id' }, key: { type: string, minLength: 1 } }
-        mounts:
-          type: array
-          items:
-            type: object
-            required: [source, target, readOnly]
-            properties:
-              source: { type: string, minLength: 1 }
-              target: { type: string, minLength: 1 }
-              readOnly: { type: boolean }
-        ports:
-          type: array
-          items:
-            type: object
-            required: [container, protocol]
-            properties:
-              name: { type: string }
-              container: { type: integer, minimum: 1, maximum: 65535 }
-              protocol: { type: string, enum: [tcp, udp] }
-        expose:
-          type: object
-          required: [protocol]
-          properties:
-            targetPort: { type: integer, minimum: 1, maximum: 65535 }
-            protocol: { type: string, enum: [tcp, udp] }
-            bridgeIp: { type: string }
-            bridgePort: { type: integer, minimum: 1, maximum: 65535 }
-        networks: { type: array, minItems: 1, items: { type: string, minLength: 1 } }
-        restart: { type: string, enum: [no, on-failure, always, unless-stopped] }
-        healthcheck:
-          type: object
-          required: [command, intervalSec, timeoutSec, retries, startPeriodSec]
-          properties:
-            command: { type: array, minItems: 1, items: { type: string } }
-            intervalSec: { type: integer, minimum: 1 }
-            timeoutSec: { type: integer, minimum: 1 }
-            retries: { type: integer, minimum: 1 }
-            startPeriodSec: { type: integer, minimum: 0 }
-        limits:
-          type: object
-          properties:
-            cpu: { type: number, exclusiveMinimum: 0 }
-            memoryMb: { type: integer, format: int64, exclusiveMinimum: 0 }
-        dependsOn: { type: array, items: { type: string, minLength: 1 } }
     ObjectStatus:
       type: object
       required: [id, kind, nodeId, observedGeneration, phase, conditions, reportedAt]
       properties:
         id: { $ref: '#/components/schemas/Id' }
-        kind: { type: string, enum: [Runtime, Workload] }
+        kind: { type: string, enum: [Runtime] }
         nodeId: { $ref: '#/components/schemas/Id' }
         observedGeneration: { $ref: '#/components/schemas/Generation' }
         phase: { type: string, enum: [Pending, Progressing, Ready, Degraded, Failed, Terminating, Unknown] }
         conditions: { type: array, items: { $ref: '#/components/schemas/Condition' } }
-        services: { type: array, items: { $ref: '#/components/schemas/ServiceStatus' } }
         lastError:
           type: object
           required: [reason, message, at]
@@ -547,19 +455,6 @@ components:
         reason: { type: string }
         message: { type: string }
         lastTransitionAt: { $ref: '#/components/schemas/Timestamp' }
-    ServiceStatus:
-      type: object
-      required: [name, state, health, restartCount, oomKilled]
-      properties:
-        name: { type: string, minLength: 1 }
-        containerId: { type: string }
-        imageDigest: { type: string }
-        state: { type: string, enum: [created, running, restarting, exited, dead, missing] }
-        health: { type: string, enum: [healthy, unhealthy, starting, none] }
-        restartCount: { type: integer, minimum: 0 }
-        exitCode: { type: integer }
-        oomKilled: { type: boolean }
-        startedAt: { $ref: '#/components/schemas/Timestamp' }
     NodeEvent:
       type: object
       required: [id, nodeId, severity, reason, message, at]
@@ -595,7 +490,7 @@ components:
     LogsSubscribeBody:
       type: object
       required: [subId, scope, resourceId]
-      properties: { subId: { $ref: '#/components/schemas/Id' }, scope: { type: string, enum: [operation, workload] }, resourceId: { $ref: '#/components/schemas/Id' } }
+      properties: { subId: { $ref: '#/components/schemas/Id' }, scope: { type: string, enum: [operation] }, resourceId: { $ref: '#/components/schemas/Id' } }
     LogsUnsubscribeBody:
       type: object
       required: [subId]

@@ -2,43 +2,28 @@
 
 use super::protocol::{
     Condition, ConditionStatus, EventSeverity, NodeDesiredState, NodeEvent, ObjectKind,
-    ObjectStatus, Phase, RuntimeSpec, WorkloadSpec, new_id, now_rfc3339,
+    ObjectStatus, Phase, RuntimeSpec, new_id, now_rfc3339,
 };
 use tracing::warn;
 
 const DESIRED_STATE_FILE: &str = "desired-state.json";
 
-const UNSUPPORTED_MESSAGE: &str = "execution not yet implemented in this build";
-
 pub struct ReconcilePlan {
     pub statuses: Vec<ObjectStatus>,
     pub event: NodeEvent,
-    /// Multi-line, indented summary of every desired object — same
-    /// Display-block idea as `transport::intent::JobIntent`.
     pub block: String,
 }
 
 pub fn plan(state: &NodeDesiredState) -> ReconcilePlan {
-    let mut statuses = Vec::with_capacity(state.runtimes.len() + state.workloads.len());
+    let mut statuses = Vec::with_capacity(state.runtimes.len());
     let mut lines = Vec::new();
 
     for runtime in &state.runtimes {
         statuses.push(runtime_status(runtime));
         lines.push(describe_runtime(runtime));
     }
-    for workload in &state.workloads {
-        statuses.push(pending_status(
-            ObjectKind::Workload,
-            &workload.meta.id,
-            &workload.meta.project_id,
-            &workload.meta.node_id,
-            workload.meta.generation,
-        ));
-        lines.push(describe_workload(workload));
-    }
-
     let block = if lines.is_empty() {
-        "  (no runtimes or workloads desired)".to_string()
+        "  (no runtimes desired)".to_string()
     } else {
         lines.join("\n")
     };
@@ -52,10 +37,9 @@ pub fn plan(state: &NodeDesiredState) -> ReconcilePlan {
         severity: EventSeverity::Info,
         reason: "DesiredStateReceived".to_string(),
         message: format!(
-            "generation {}: {} runtime(s), {} workload(s), none executed (not yet implemented)",
+            "generation {}: {} runtime(s), pending reconciliation",
             state.generation,
             state.runtimes.len(),
-            state.workloads.len()
         ),
         at: now_rfc3339(),
     };
@@ -79,33 +63,8 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
         .iter()
         .map(|runtime| runtime.meta.id.as_str())
         .collect::<std::collections::HashSet<_>>();
-    let desired_workload_ids = state
-        .workloads
-        .iter()
-        .map(|workload| workload.meta.id.as_str())
-        .collect::<std::collections::HashSet<_>>();
     let mut statuses = Vec::new();
     if let Some(previous) = previous {
-        for workload in previous
-            .workloads
-            .iter()
-            .filter(|workload| !desired_workload_ids.contains(workload.meta.id.as_str()))
-        {
-            if let Err(error) = super::execution::remove_workload(workload).await {
-                stale_resources_removed = false;
-                warn!(workload_id = %workload.meta.id, error = %error, "failed to remove stale workload");
-                statuses.push(failed_status(
-                    ObjectKind::Workload,
-                    &workload.meta.id,
-                    &workload.meta.project_id,
-                    Some(&workload.spec.runtime_id),
-                    &workload.meta.node_id,
-                    workload.meta.generation,
-                    "DestroyFailed",
-                    &error.to_string(),
-                ));
-            }
-        }
         for runtime in previous
             .runtimes
             .iter()
@@ -128,15 +87,12 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
         }
     }
 
-    let mut runtime_ready = std::collections::HashMap::new();
     for runtime in &state.runtimes {
         let status = match super::execution::reconcile_runtime(runtime).await {
             Ok(observed) => {
-                runtime_ready.insert(runtime.meta.id.clone(), observed.ready);
                 runtime_status_observed(runtime, observed.ready, observed.address.as_deref())
             }
             Err(error) => {
-                runtime_ready.insert(runtime.meta.id.clone(), false);
                 let reason = runtime_failure_reason(runtime);
                 failed_status(
                     ObjectKind::Runtime,
@@ -169,73 +125,7 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
             level,
             "runtime",
             Some(&runtime.meta.id),
-            None,
-            None,
             "reconcile_runtime",
-            if matches!(status.phase, Phase::Ready) {
-                "ready"
-            } else {
-                "failed"
-            },
-            None,
-            &lifecycle_message,
-        );
-        statuses.push(status);
-    }
-
-    for workload in &state.workloads {
-        let status = if !runtime_ready
-            .get(&workload.spec.runtime_id)
-            .copied()
-            .unwrap_or(false)
-        {
-            failed_status(
-                ObjectKind::Workload,
-                &workload.meta.id,
-                &workload.meta.project_id,
-                Some(&workload.spec.runtime_id),
-                &workload.meta.node_id,
-                workload.meta.generation,
-                "RuntimeNotReady",
-                "workload runtime is not ready",
-            )
-        } else {
-            match super::execution::reconcile_workload(workload).await {
-                Ok(observed) => workload_status(workload, observed.ready, observed.services),
-                Err(error) => failed_status(
-                    ObjectKind::Workload,
-                    &workload.meta.id,
-                    &workload.meta.project_id,
-                    Some(&workload.spec.runtime_id),
-                    &workload.meta.node_id,
-                    workload.meta.generation,
-                    "StartFailed",
-                    &error.to_string(),
-                ),
-            }
-        };
-        let level = if matches!(status.phase, Phase::Ready) {
-            "info"
-        } else {
-            "error"
-        };
-        let lifecycle_message = status
-            .last_error
-            .as_ref()
-            .map(|error| error.message.clone())
-            .unwrap_or_else(|| {
-                format!(
-                    "generation={} revision={}",
-                    workload.meta.generation, workload.spec.definition_revision
-                )
-            });
-        let _ = crate::logs::append_lifecycle(
-            level,
-            "workload",
-            Some(&workload.meta.id),
-            None,
-            None,
-            "reconcile_workload",
             if matches!(status.phase, Phase::Ready) {
                 "ready"
             } else {
@@ -274,10 +164,9 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
             "DesiredStateFailed".into()
         },
         message: format!(
-            "generation {}: {} runtime(s), {} workload(s), {} failed",
+            "generation {}: {} runtime(s), {} failed",
             state.generation,
             state.runtimes.len(),
-            state.workloads.len(),
             failed
         ),
         at: now_rfc3339(),
@@ -371,44 +260,6 @@ fn runtime_status_observed(
             }),
             last_transition_at: now_rfc3339(),
         }],
-        services: None,
-        last_error: None,
-        reported_at: now_rfc3339(),
-    }
-}
-
-fn workload_status(
-    workload: &WorkloadSpec,
-    ready: bool,
-    services: Vec<super::protocol::ServiceStatus>,
-) -> ObjectStatus {
-    ObjectStatus {
-        id: workload.meta.id.clone(),
-        project_id: Some(workload.meta.project_id.clone()),
-        runtime_id: Some(workload.spec.runtime_id.clone()),
-        kind: ObjectKind::Workload,
-        node_id: workload.meta.node_id.clone(),
-        observed_generation: workload.meta.generation,
-        phase: if ready { Phase::Ready } else { Phase::Degraded },
-        conditions: vec![Condition {
-            condition_type: "RolloutComplete".into(),
-            status: if ready {
-                ConditionStatus::True
-            } else {
-                ConditionStatus::False
-            },
-            reason: Some(if ready { "Ready" } else { "HealthCheckFailed" }.into()),
-            message: Some(
-                if ready {
-                    "all services are running"
-                } else {
-                    "one or more services are not healthy"
-                }
-                .into(),
-            ),
-            last_transition_at: now_rfc3339(),
-        }],
-        services: Some(services),
         last_error: None,
         reported_at: now_rfc3339(),
     }
@@ -439,40 +290,11 @@ fn failed_status(
             message: Some(message.to_owned()),
             last_transition_at: now_rfc3339(),
         }],
-        services: None,
         last_error: Some(super::protocol::LastError {
             reason: reason.to_owned(),
             message: message.to_owned(),
             at: now_rfc3339(),
         }),
-        reported_at: now_rfc3339(),
-    }
-}
-
-fn pending_status(
-    kind: ObjectKind,
-    id: &str,
-    project_id: &str,
-    node_id: &str,
-    generation: u64,
-) -> ObjectStatus {
-    ObjectStatus {
-        id: id.to_string(),
-        project_id: Some(project_id.to_owned()),
-        runtime_id: None,
-        kind,
-        node_id: node_id.to_string(),
-        observed_generation: generation,
-        phase: Phase::Pending,
-        conditions: vec![Condition {
-            condition_type: "Available".to_string(),
-            status: ConditionStatus::False,
-            reason: Some("Unsupported".to_string()),
-            message: Some(UNSUPPORTED_MESSAGE.to_string()),
-            last_transition_at: now_rfc3339(),
-        }],
-        services: None,
-        last_error: None,
         reported_at: now_rfc3339(),
     }
 }
@@ -512,7 +334,6 @@ fn runtime_status(runtime: &RuntimeSpec) -> ObjectStatus {
             ),
             last_transition_at: now_rfc3339(),
         }],
-        services: None,
         last_error: None,
         reported_at: now_rfc3339(),
     }
@@ -530,31 +351,11 @@ fn describe_runtime(runtime: &RuntimeSpec) -> String {
     )
 }
 
-fn describe_workload(workload: &WorkloadSpec) -> String {
-    let services = workload
-        .spec
-        .services
-        .iter()
-        .map(|service| format!("{}={}", service.name, service.image))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "  workload {} (project {}, runtime {}, generation {}): {} service(s): {}",
-        workload.meta.id,
-        workload.meta.project_id,
-        workload.spec.runtime_id,
-        workload.meta.generation,
-        workload.spec.services.len(),
-        services,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::protocol::{
-        NetworkSpec, ObjectMeta, PowerState, Resources, RestartPolicy, RolloutSpec,
-        RolloutStrategy, RuntimeSpecBody, RuntimeType, ServiceSpec, WorkloadSpecBody,
+        ObjectMeta, PowerState, Resources, RuntimeSpecBody, RuntimeType,
     };
     use std::collections::HashMap;
 
@@ -584,91 +385,24 @@ mod tests {
         }
     }
 
-    fn workload(id: &str, runtime_id: &str, services: Vec<&str>) -> WorkloadSpec {
-        WorkloadSpec {
-            api_version: "statix.node/v1".to_string(),
-            kind: "Workload".to_string(),
-            meta: ObjectMeta {
-                id: id.to_string(),
-                project_id: "p1".to_string(),
-                node_id: "n1".to_string(),
-                generation: 1,
-                labels: HashMap::new(),
-            },
-            spec: WorkloadSpecBody {
-                runtime_id: runtime_id.to_string(),
-                engine: "docker".to_string(),
-                definition_revision: 7,
-                networks: HashMap::from([("default".to_string(), NetworkSpec { internal: false })]),
-                services: services
-                    .into_iter()
-                    .map(|name| ServiceSpec {
-                        name: name.to_string(),
-                        image: format!("{name}:latest"),
-                        command: None,
-                        entrypoint: None,
-                        env: HashMap::new(),
-                        secrets: Vec::new(),
-                        mounts: Vec::new(),
-                        ports: Vec::new(),
-                        expose: None,
-                        networks: vec!["default".to_string()],
-                        restart: RestartPolicy::UnlessStopped,
-                        healthcheck: None,
-                        limits: None,
-                        depends_on: Vec::new(),
-                    })
-                    .collect(),
-                rollout: RolloutSpec {
-                    strategy: RolloutStrategy::Recreate,
-                    health_timeout_sec: 120,
-                    auto_rollback: true,
-                },
-            },
-        }
-    }
-
     #[test]
-    fn plans_runtime_status_and_rejects_workloads() {
+    fn plans_runtime_status() {
         let state = NodeDesiredState {
             node_id: "n1".to_string(),
             generation: 3,
             runtimes: vec![runtime("r1", 1)],
-            workloads: vec![workload("w1", "r1", vec!["api", "worker"])],
         };
 
         let plan = plan(&state);
 
-        assert_eq!(plan.statuses.len(), 2);
+        assert_eq!(plan.statuses.len(), 1);
         assert!(matches!(plan.statuses[0].phase, Phase::Pending));
         assert_eq!(
             plan.statuses[0].conditions[0].reason.as_deref(),
             Some("RuntimeNotReady")
         );
-        assert!(matches!(plan.statuses[1].phase, Phase::Pending));
-        assert_eq!(
-            plan.statuses[1].conditions[0].reason.as_deref(),
-            Some("Unsupported")
-        );
         assert_eq!(plan.event.generation, Some(3));
-        assert!(plan.event.message.contains("1 runtime(s), 1 workload(s)"));
-    }
-
-    #[test]
-    fn block_lists_runtime_and_workload_services() {
-        let state = NodeDesiredState {
-            node_id: "n1".to_string(),
-            generation: 1,
-            runtimes: vec![runtime("r1", 1)],
-            workloads: vec![workload("w1", "r1", vec!["api"])],
-        };
-
-        let block = plan(&state).block;
-
-        assert!(block.contains("runtime r1"));
-        assert!(block.contains("workload w1"));
-        assert!(block.contains("api=api:latest"));
-        assert!(block.lines().all(|line| line.starts_with("  ")));
+        assert!(plan.event.message.contains("1 runtime(s)"));
     }
 
     #[test]
@@ -677,13 +411,12 @@ mod tests {
             node_id: "n1".to_string(),
             generation: 0,
             runtimes: Vec::new(),
-            workloads: Vec::new(),
         };
 
         let plan = plan(&state);
 
         assert!(plan.statuses.is_empty());
-        assert_eq!(plan.block, "  (no runtimes or workloads desired)");
+        assert_eq!(plan.block, "  (no runtimes desired)");
     }
 
     #[test]
@@ -747,14 +480,12 @@ mod tests {
             node_id: "n1".into(),
             generation: 12,
             runtimes: vec![runtime("r1", 7)],
-            workloads: vec![workload("w1", "r1", vec!["api"])],
         };
 
         save_desired_state_to(&state, &directory).await.unwrap();
         let restored = load_desired_state_from(&directory).await.unwrap();
         assert_eq!(restored.generation, state.generation);
         assert_eq!(restored.runtimes[0].meta.id, state.runtimes[0].meta.id);
-        assert_eq!(restored.workloads[0].spec.definition_revision, 7);
 
         // Simulate process interruption after writing the temporary file but
         // before the atomic rename. Restart must still load the last complete
@@ -768,36 +499,26 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the isolated Ubuntu dev VM with LXC, Docker, and the Statix LXC helper installed"]
-    async fn vm_reconciles_lxc_and_docker_lifecycle_idempotently() {
+    #[ignore = "requires the isolated Ubuntu dev VM with LXC and the Statix LXC helper installed"]
+    async fn vm_reconciles_lxc_lifecycle_idempotently() {
+        let helper = std::env::var_os("STATIX_LXC_HELPER_PATH");
         let state_dir = std::env::temp_dir().join(format!("statix-agent-vm-test-{}", new_id()));
         tokio::fs::create_dir_all(&state_dir).await.unwrap();
         // The helper uses this private state directory for LXC storage; keep
         // the test separate from the persistent development agent identity.
         unsafe {
             std::env::set_var("STATIX_AGENT_STATE_DIR", &state_dir);
-            std::env::set_var(
-                "STATIX_LXC_HELPER_PATH",
-                "/usr/local/bin/statix-agent-lxc-helper",
-            );
         }
 
         let runtime_id = format!("vmtest{}", new_id());
         let mut runtime = runtime(&runtime_id, 1);
         runtime.spec.resources.memory_mb = 1024;
         runtime.spec.resources.cpu = 1.0;
-        let workload_id = format!("vmwork{}", new_id());
-        let mut workload = workload(&workload_id, &runtime_id, vec!["worker"]);
-        workload.spec.services[0].image = "busybox:1.36".into();
-        workload.spec.services[0].command =
-            Some(vec!["sh".into(), "-c".into(), "sleep 600".into()]);
-
         let result: anyhow::Result<()> = async {
             let first = NodeDesiredState {
                 node_id: "n1".into(),
                 generation: 1,
                 runtimes: vec![runtime.clone()],
-                workloads: vec![workload.clone()],
             };
             let (statuses, _) = apply(&first).await;
             assert!(
@@ -805,16 +526,6 @@ mod tests {
                 "runtime: {:?}",
                 statuses[0]
             );
-            assert!(
-                matches!(statuses[1].phase, Phase::Ready),
-                "workload: {:?}",
-                statuses[1]
-            );
-            let first_container = statuses[1].services.as_ref().unwrap()[0]
-                .container_id
-                .clone()
-                .expect("Docker should report a container ID");
-
             // Exercise the same PTY backend used by the transport.
             let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
             let (input_tx, input_rx) = std::sync::mpsc::channel();
@@ -837,7 +548,7 @@ mod tests {
                 super::super::session::OutboundMessage::ConsoleOpened(_)
             ));
             input_tx.send(super::super::console::Command::Data(
-                "whoami; tty; stty size; echo PTY_CHECK_DONE\n".into(),
+                "whoami; tty; stty size; ! command -v docker && echo PTY_CHECK_DONE\n".into(),
             ))?;
             let mut output = String::new();
             tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -878,48 +589,13 @@ mod tests {
             assert_eq!(persisted.generation, 1);
 
             let (again, _) = apply(&first).await;
-            assert_eq!(
-                again[1].services.as_ref().unwrap()[0]
-                    .container_id
-                    .as_deref(),
-                Some(first_container.as_str()),
-                "applying the same desired snapshot must not recreate its container"
-            );
-
-            workload.spec.services[0].command =
-                Some(vec!["sh".into(), "-c".into(), "sleep 601".into()]);
-            let updated = NodeDesiredState {
-                node_id: "n1".into(),
-                generation: 2,
-                runtimes: vec![runtime.clone()],
-                workloads: vec![workload],
-            };
-            let (updated_status, _) = apply(&updated).await;
-            assert!(matches!(updated_status[1].phase, Phase::Ready));
-            assert_ne!(
-                updated_status[1].services.as_ref().unwrap()[0]
-                    .container_id
-                    .as_deref(),
-                Some(first_container.as_str()),
-                "a changed compose command must recreate the container"
-            );
-
-            let without_workload = NodeDesiredState {
-                node_id: "n1".into(),
-                generation: 3,
-                runtimes: vec![runtime.clone()],
-                workloads: Vec::new(),
-            };
-            let (shutdown, _) = apply(&without_workload).await;
-            assert!(matches!(shutdown[0].phase, Phase::Ready));
-
+            assert!(matches!(again[0].phase, Phase::Ready));
             let mut stopped_runtime = runtime.clone();
             stopped_runtime.spec.power = PowerState::Stopped;
             let stopped = NodeDesiredState {
                 node_id: "n1".into(),
                 generation: 4,
                 runtimes: vec![stopped_runtime],
-                workloads: Vec::new(),
             };
             let (stopped_status, _) = apply(&stopped).await;
             assert_eq!(
@@ -937,7 +613,6 @@ mod tests {
                 node_id: "n1".into(),
                 generation: 5,
                 runtimes: Vec::new(),
-                workloads: Vec::new(),
             };
             unsafe {
                 std::env::set_var(
@@ -964,10 +639,10 @@ mod tests {
             );
 
             unsafe {
-                std::env::set_var(
-                    "STATIX_LXC_HELPER_PATH",
-                    "/usr/local/bin/statix-agent-lxc-helper",
-                );
+                match &helper {
+                    Some(path) => std::env::set_var("STATIX_LXC_HELPER_PATH", path),
+                    None => std::env::remove_var("STATIX_LXC_HELPER_PATH"),
+                }
             }
             let recovered = NodeDesiredState {
                 generation: 6,
@@ -987,16 +662,15 @@ mod tests {
 
         if result.is_err() {
             unsafe {
-                std::env::set_var(
-                    "STATIX_LXC_HELPER_PATH",
-                    "/usr/local/bin/statix-agent-lxc-helper",
-                );
+                match &helper {
+                    Some(path) => std::env::set_var("STATIX_LXC_HELPER_PATH", path),
+                    None => std::env::remove_var("STATIX_LXC_HELPER_PATH"),
+                }
             }
             let empty = NodeDesiredState {
                 node_id: "n1".into(),
                 generation: u64::MAX,
                 runtimes: Vec::new(),
-                workloads: Vec::new(),
             };
             let _ = apply(&empty).await;
         }

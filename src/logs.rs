@@ -22,7 +22,7 @@ const MAX_BYTES: u64 = 100 * 1024 * 1024;
 const REDACTED: &str = "[REDACTED]";
 
 // All spool operations in the agent process share this lock. In addition to
-// making rotation deterministic, it prevents separate tracing and job-output
+// making rotation deterministic, it prevents separate tracing and lifecycle
 // writers from interleaving fragments of JSON records.
 static SPOOL_LOCK: Mutex<()> = Mutex::new(());
 static LAST_RECORD_ID: AtomicU64 = AtomicU64::new(0);
@@ -78,9 +78,6 @@ pub struct Record {
     pub timestamp: u64,
     pub scope: String,
     pub resource_id: Option<String>,
-    pub job_id: Option<String>,
-    pub attempt_id: Option<String>,
-    pub stream: Option<String>,
     pub level: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,39 +118,6 @@ fn redact(value: &str) -> String {
     value
 }
 
-// Unused while job execution (transport::dispatch, v2) is disconnected; only a
-// running job/deployment ever had output worth spooling here.
-#[allow(dead_code)]
-pub fn append_job(
-    job_id: &str,
-    attempt_id: &str,
-    stream: &str,
-    line: &str,
-    scope: &str,
-    resource_id: Option<&str>,
-) -> Result<()> {
-    let timestamp = now_ms();
-    let record = Record {
-        id: next_record_id(),
-        timestamp,
-        scope: scope.into(),
-        resource_id: resource_id.map(str::to_owned),
-        job_id: Some(job_id.into()),
-        attempt_id: Some(attempt_id.into()),
-        stream: Some(stream.into()),
-        level: if stream == "stderr" {
-            "error".into()
-        } else {
-            "info".into()
-        },
-        message: redact(line),
-        step: None,
-        outcome: None,
-        duration_ms: None,
-    };
-    append(record)
-}
-
 pub fn append_agent(level: &str, message: &str) -> Result<()> {
     let timestamp = now_ms();
     let record = Record {
@@ -161,9 +125,6 @@ pub fn append_agent(level: &str, message: &str) -> Result<()> {
         timestamp,
         scope: "agent".into(),
         resource_id: None,
-        job_id: None,
-        attempt_id: None,
-        stream: None,
         level: level.into(),
         message: redact(message),
         step: None,
@@ -177,8 +138,6 @@ pub fn append_lifecycle(
     level: &str,
     scope: &str,
     resource_id: Option<&str>,
-    job_id: Option<&str>,
-    attempt_id: Option<&str>,
     step: &str,
     outcome: &str,
     duration_ms: Option<u64>,
@@ -189,9 +148,6 @@ pub fn append_lifecycle(
         timestamp: now_ms(),
         scope: scope.into(),
         resource_id: resource_id.map(str::to_owned),
-        job_id: job_id.map(str::to_owned),
-        attempt_id: attempt_id.map(str::to_owned),
-        stream: None,
         level: level.into(),
         message: redact(message),
         step: Some(step.into()),
@@ -312,9 +268,7 @@ fn query_in(
                 Err(_) => continue,
             };
             if scope.is_some_and(|v| record.scope != v)
-                || resource_id.is_some_and(|v| {
-                    record.resource_id.as_deref() != Some(v) && record.job_id.as_deref() != Some(v)
-                })
+                || resource_id.is_some_and(|v| record.resource_id.as_deref() != Some(v))
             {
                 continue;
             }
@@ -388,9 +342,6 @@ mod tests {
             timestamp,
             scope: scope.to_string(),
             resource_id: None,
-            job_id: None,
-            attempt_id: None,
-            stream: None,
             level: "info".to_string(),
             message: message.to_string(),
             step: None,
@@ -435,17 +386,17 @@ mod tests {
     fn pagination_uses_explicit_record_order_without_omissions() {
         let directory = TestDirectory::new();
         for value in [
-            record("same-b", 20, "job", "second"),
-            record("older", 10, "job", "oldest"),
-            record("same-c", 20, "job", "first"),
-            record("same-a", 20, "job", "third"),
+            record("same-b", 20, "runtime", "second"),
+            record("older", 10, "runtime", "oldest"),
+            record("same-c", 20, "runtime", "first"),
+            record("same-a", 20, "runtime", "third"),
         ] {
             append_to(&directory.0, value).unwrap();
         }
 
-        let (first, cursor) = query_in(&directory.0, Some("job"), None, None, 2).unwrap();
+        let (first, cursor) = query_in(&directory.0, Some("runtime"), None, None, 2).unwrap();
         let (second, final_cursor) =
-            query_in(&directory.0, Some("job"), None, cursor.as_deref(), 2).unwrap();
+            query_in(&directory.0, Some("runtime"), None, cursor.as_deref(), 2).unwrap();
 
         assert_eq!(
             first
@@ -478,7 +429,7 @@ mod tests {
                             record(
                                 &next_record_id(),
                                 record_index,
-                                "job",
+                                "runtime",
                                 &format!("thread-{thread_index}-record-{record_index}"),
                             ),
                         )

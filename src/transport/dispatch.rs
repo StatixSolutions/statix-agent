@@ -1,4 +1,4 @@
-//! Handles one decoded v2 message. `desired` triggers runtime/workload
+//! Handles one decoded v2 message. `desired` triggers runtime
 //! reconciliation and queues observed status(es) + an event; `ping` replies `pong`; `goaway`
 //! tells the session to reconnect after the server's requested delay;
 //! `logs.query` is answered from the local log spool; orchestration operations
@@ -393,7 +393,6 @@ mod tests {
             node_id: "n1".to_string(),
             generation: 1,
             runtimes: Vec::new(),
-            workloads: Vec::new(),
         }
     }
 
