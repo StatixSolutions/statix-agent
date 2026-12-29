@@ -17,6 +17,7 @@ fn state_and_telemetry_messages_are_schema_valid() {
             "event",
             json!({"id":"e1","nodeId":"n1","severity":"info","reason":"Test","message":"test","at":"2026-01-01T00:00:00Z"}),
         ),
+        ("network_flows", json!({"ts":1,"v":1,"addresses":[],"flows":[],"status":"live"})),
         ("metrics", json!({"ts":1})),
         ("system_info", json!({})),
     ];

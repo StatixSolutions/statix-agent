@@ -37,6 +37,7 @@ paths:
           - $ref: '#/components/schemas/DesiredMessage'
           - $ref: '#/components/schemas/StatusMessage'
           - $ref: '#/components/schemas/EventMessage'
+          - $ref: '#/components/schemas/NetworkFlowsMessage'
           - $ref: '#/components/schemas/MetricsMessage'
           - $ref: '#/components/schemas/SystemInfoMessage'
           - $ref: '#/components/schemas/OpDispatchMessage'
@@ -61,7 +62,7 @@ paths:
           - server -> agent: welcome, then desired
           - both: ping/pong
           - server -> agent: desired, op_dispatch, op_cancel, logs.subscribe, logs.unsubscribe
-          - agent -> server: status, event, metrics, system_info, op_result, logs.chunk, logs.result
+          - agent -> server: status, event, network_flows, metrics, system_info, op_result, logs.chunk, logs.result
         reliability:
           - id is a per-message ULID; ack, when present, references a message id.
           - operation results are persisted and resent until acknowledged.
@@ -112,6 +113,10 @@ components:
       name: event
       payload:
         $ref: '#/components/schemas/EventMessage'
+    NetworkFlows:
+      name: network_flows
+      payload:
+        $ref: '#/components/schemas/NetworkFlowsMessage'
     Metrics:
       name: metrics
       payload:
@@ -275,6 +280,11 @@ components:
         - $ref: '#/components/schemas/Envelope'
         - type: object
           properties: { type: { const: event }, body: { $ref: '#/components/schemas/NodeEvent' } }
+    NetworkFlowsMessage:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties: { type: { const: network_flows }, body: { type: object, required: [ts], properties: { ts: { type: number } }, additionalProperties: true } }
     MetricsMessage:
       allOf:
         - $ref: '#/components/schemas/Envelope'

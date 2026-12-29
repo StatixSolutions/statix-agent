@@ -67,6 +67,14 @@ pub fn plan(state: &NodeDesiredState) -> ReconcilePlan {
     }
 }
 
+// Only expose addresses on the opt-in live flow channel.
+static FLOW_ADDRESSES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn flow_addresses() -> serde_json::Value {
+    let addresses = FLOW_ADDRESSES.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::json!(&*addresses)
+}
+
 /// Applies a full desired-state snapshot and returns observed status for every
 /// resource. The last snapshot is retained until stale-resource cleanup
 /// succeeds, so a reconnect can retry removals after a failed reconcile.
@@ -128,12 +136,17 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
         }
     }
 
+    let mut addresses = Vec::new();
     let mut runtime_ready = std::collections::HashMap::new();
     for runtime in &state.runtimes {
         let status = match super::execution::reconcile_runtime(runtime).await {
             Ok(observed) => {
+                for ip in &observed.addresses {
+                    addresses.push((runtime.meta.id.clone(), ip.to_string()));
+                }
                 runtime_ready.insert(runtime.meta.id.clone(), observed.ready);
-                runtime_status_observed(runtime, observed.ready, observed.address.as_deref())
+                let primary = observed.addresses.iter().find(|ip| ip.is_ipv4()).map(ToString::to_string);
+                runtime_status_observed(runtime, observed.ready, primary.as_deref())
             }
             Err(error) => {
                 runtime_ready.insert(runtime.meta.id.clone(), false);
@@ -183,6 +196,8 @@ pub async fn apply(state: &NodeDesiredState) -> (Vec<ObjectStatus>, NodeEvent) {
         statuses.push(status);
     }
 
+    addresses.truncate(1024);
+    *FLOW_ADDRESSES.lock().unwrap_or_else(|e| e.into_inner()) = addresses;
     for workload in &state.workloads {
         let status = if !runtime_ready
             .get(&workload.spec.runtime_id)
