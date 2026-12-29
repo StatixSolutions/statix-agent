@@ -39,6 +39,7 @@ pub enum OutboundMessage {
     Pong,
     Status(protocol::ObjectStatus),
     Event(protocol::NodeEvent),
+    Flows(serde_json::Value),
     Metrics(Box<metrics::MetricsPayload>),
     SystemInfo(Box<system_info::SystemInfoPayload>),
     LogResult(protocol::LogResultBody),
@@ -103,6 +104,10 @@ async fn run_once(
     })?
     .context("failed to connect websocket")?;
     let (mut ws, _) = connect;
+    // Reporting flow samples generates traffic of its own. Exclude only
+    // this session's TCP connection, including after a reconnect.
+    let socket = ws.get_ref().get_ref();
+    let control = socket.local_addr().ok().zip(socket.peer_addr().ok());
 
     info!(websocket_url = %crate::redact_url(&config.agent_ws_url), "connected to server (protocol v2)");
 
@@ -184,6 +189,7 @@ async fn run_once(
                 OutboundMessage::Pong => protocol::encode("pong", serde_json::json!({})),
                 OutboundMessage::Status(status) => protocol::encode("status", status),
                 OutboundMessage::Event(event) => protocol::encode("event", event),
+                OutboundMessage::Flows(body) => protocol::encode("network_flows", body),
                 OutboundMessage::Metrics(payload) => protocol::encode("metrics", payload),
                 OutboundMessage::SystemInfo(payload) => protocol::encode("system_info", payload),
                 OutboundMessage::LogResult(body) => protocol::encode("logs.result", body),
@@ -237,6 +243,8 @@ async fn run_once(
         warn!(error = %error, "initial system info publish failed");
     }
 
+    let mut flow_tick = interval(Duration::from_secs(5));
+    let mut last_flow = 0;
     let mut publish_tick = interval(Duration::from_millis(config.publish_interval_ms));
     let mut system_tick = interval(Duration::from_millis(config.system_info_check_interval_ms));
     publish_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -281,6 +289,31 @@ async fn run_once(
                         return Ok(SessionOutcome::Stopped);
                     }
                     return Err(anyhow!("websocket connection ended"));
+                }
+            },
+            _ = flow_tick.tick() => {
+                if let Ok(bytes) = tokio::fs::read("/run/statix-flows/latest.json").await {
+                    if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        let ts = body["ts"].as_u64().unwrap_or_default();
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                        if ts > last_flow && now.abs_diff(ts) < 10000 {
+                            last_flow = ts;
+                            if let (Some((local, remote)), Some(rows)) =
+                                (control, body["flows"].as_array_mut())
+                            {
+                                let src = local.ip().to_string();
+                                let dst = remote.ip().to_string();
+                                rows.retain(|row| !(row["protocol"] == "TCP"
+                                    && row["src"] == src.as_str()
+                                    && row["dst"] == dst.as_str()
+                                    && row["sport"] == local.port()
+                                    && row["dport"] == remote.port()));
+                            }
+                            body["runtimes"] = reconcile::flow_addresses();
+                            let _ = outbound_tx.send(OutboundMessage::Flows(body));
+                        }
+                    }
                 }
             },
             _ = publish_tick.tick() => publish_metrics_once(&outbound_tx),

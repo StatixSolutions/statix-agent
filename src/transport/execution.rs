@@ -8,7 +8,7 @@ use crate::{
     config::agent_state_dir,
     jobs::runners::container::lxc::{
         configure_runtime, network_command, runtime_command, runtime_guest_dns_command,
-        runtime_guest_network_command, runtime_ipv4,
+        runtime_guest_network_command, runtime_addresses,
     },
 };
 
@@ -21,7 +21,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 15);
 
 pub struct RuntimeObservation {
     pub ready: bool,
-    pub address: Option<String>,
+    pub addresses: Vec<std::net::IpAddr>,
 }
 
 pub struct WorkloadObservation {
@@ -41,7 +41,7 @@ pub async fn reconcile_runtime(runtime: &RuntimeSpec) -> Result<RuntimeObservati
         if matches!(runtime.spec.power, super::protocol::PowerState::Stopped) {
             return Ok(RuntimeObservation {
                 ready: true,
-                address: None,
+                addresses: Vec::new(),
             });
         }
         ensure_lxc_network().await?;
@@ -73,7 +73,7 @@ pub async fn reconcile_runtime(runtime: &RuntimeSpec) -> Result<RuntimeObservati
         }
         return Ok(RuntimeObservation {
             ready: true,
-            address: None,
+            addresses: Vec::new(),
         });
     }
 
@@ -105,10 +105,10 @@ pub async fn reconcile_runtime(runtime: &RuntimeSpec) -> Result<RuntimeObservati
     ensure_docker(&name).await?;
 
     ensure_runtime_user(&name).await?;
-    let address = runtime_ipv4(&name).await.ok().map(|ip| ip.to_string());
+    let addresses = runtime_addresses(&name).await.unwrap_or_default();
     Ok(RuntimeObservation {
         ready: true,
-        address,
+        addresses,
     })
 }
 

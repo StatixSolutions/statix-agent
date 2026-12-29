@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     io::Write,
-    net::Ipv4Addr,
+    net::IpAddr,
     path::{Path, PathBuf},
     process::{Command as StdCommand, Output, Stdio},
 };
@@ -816,7 +816,15 @@ fn runtime_shell_command(name: &str, command: String) -> Vec<String> {
     )
 }
 
-pub(crate) async fn runtime_ipv4(name: &str) -> Result<Ipv4Addr> {
+#[cfg(test)]
+pub(crate) async fn runtime_ipv4(name: &str) -> Result<std::net::Ipv4Addr> {
+    runtime_addresses(name).await?.into_iter().find_map(|ip| match ip {
+        IpAddr::V4(v4) => Some(v4),
+        _ => None,
+    }).ok_or_else(|| anyhow!("lxc runtime {name} has no IPv4 address"))
+}
+
+pub(crate) async fn runtime_addresses(name: &str) -> Result<Vec<IpAddr>> {
     let output = lxc_command("lxc-info")
         .arg("-n")
         .arg(name)
@@ -828,14 +836,15 @@ pub(crate) async fn runtime_ipv4(name: &str) -> Result<Ipv4Addr> {
         .with_context(|| format!("failed to inspect lxc runtime {name}"))?;
     if !output.status.success() {
         bail!(
-            "failed to resolve IPv4 address for lxc runtime {name}: {}",
+            "failed to resolve addresses for lxc runtime {name}: {}",
             summarize_raw_command_output(&output.stdout, &output.stderr)
         );
     }
-    String::from_utf8_lossy(&output.stdout)
+    Ok(String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
-        .find_map(|value| value.parse().ok())
-        .ok_or_else(|| anyhow!("lxc runtime {name} has no IPv4 address"))
+        .filter_map(|value| value.parse::<IpAddr>().ok())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .collect())
 }
 
 pub(crate) fn configure_runtime(name: &str, cpu: u32, memory_mb: u32) -> Result<()> {

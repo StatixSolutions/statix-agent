@@ -42,6 +42,7 @@ pub const CURRENT_PROTOCOL_VERSION: u8 = 2;
 /// not define yet. Kept in one place so the contract work has a checklist.
 pub const AGENT_TELEMETRY_FRAMES: &[&str] = &[
     "metrics",
+    "network_flows",
     "system_info",
     "logs.query",
     "logs.result",

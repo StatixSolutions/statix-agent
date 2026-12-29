@@ -97,6 +97,12 @@ const IMPLEMENTATIONS: &[Implementation] = &[
         tested: true,
     },
     Implementation {
+        kind: "network_flows",
+        direction: Direction::AgentToServer,
+        implemented: true,
+        tested: true,
+    },
+    Implementation {
         kind: "metrics",
         direction: Direction::AgentToServer,
         implemented: true,
