@@ -1,8 +1,7 @@
 mod config;
 mod enrollment;
-#[allow(dead_code)] // Disconnected pending real controllers/ops; see transport::reconcile.
-mod jobs;
 mod logs;
+mod lxc;
 mod metrics;
 mod system_info;
 mod transport;

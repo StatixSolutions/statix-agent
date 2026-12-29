@@ -57,22 +57,7 @@ jobs:
         with:
           tool: just
 
-      - name: Verify Docker and KVM
-        run: |
-          docker info
-          # Check host KVM availability; tests run as statix-agent under systemd.
-          sudo python3 - <<'PY'
-          import fcntl
-          import os
-
-          try:
-              with open('/dev/kvm', 'rb+', buffering=0) as kvm:
-                  # KVM_CREATE_VM proves hardware acceleration is usable.
-                  vm = fcntl.ioctl(kvm, 0xAE01, 0)
-                  os.close(vm)
-          except OSError as error:
-              raise SystemExit(f'::error::Runner integration tests require usable /dev/kvm: {error}')
-          PY
-
-      - name: Run LXC and MicroVM integration tests
+      - name: Verify Docker
+        run: docker info
+      - name: Run LXC integration tests
         run: just test-runners

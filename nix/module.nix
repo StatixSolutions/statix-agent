@@ -17,10 +17,8 @@ let
   generatedConfig = json.generate "statix-agent.json" cfg.settings;
   runtimeDependencies = with pkgs; [
     cacert
-    cloud-utils
     curl
     dnsmasq
-    docker
     gawk
     iproute2
     iptables
@@ -29,8 +27,6 @@ let
     openssh
     pciutils
     procps
-    qemu-utils
-    qemu_kvm
     shadow
     sudo
     systemd
@@ -43,11 +39,6 @@ let
     name = "statix-agent-runtime";
     paths = [ cfg.package capabilityPackage ] ++ runtimeDependencies;
   };
-  microvmPreStartScript = pkgs.writeShellScript "statix-agent-microvm-pre-start" ''
-    set -euo pipefail
-
-    install -d -m 0700 -o ${cfg.user} -g ${cfg.group} ${cfg.stateDir} ${cfg.stateDir}/microvm ${cfg.stateDir}/microvm/projects
-  '';
 in
 {
   options.services.statix-agent = {
@@ -93,14 +84,6 @@ in
       description = "Group that runs the Statix agent service.";
     };
 
-    microvm = {
-      enable = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = "Install and configure microVM runtime support for Statix project jobs.";
-      };
-    };
-
   };
 
   config = lib.mkIf cfg.enable {
@@ -113,15 +96,11 @@ in
 
     users.groups = {
       ${cfg.group} = {};
-    }
-    // lib.optionalAttrs cfg.microvm.enable {
-      kvm = {};
     };
     users.users.${cfg.user} = {
       isSystemUser = true;
       group = cfg.group;
       home = cfg.stateDir;
-      extraGroups = lib.optionals cfg.microvm.enable [ "kvm" ];
     };
 
     environment.systemPackages = [
@@ -139,10 +118,6 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${cfg.stateDir} 0700 ${cfg.user} ${cfg.group} - -"
-    ]
-    ++ lib.optionals cfg.microvm.enable [
-      "d ${cfg.stateDir}/microvm 0700 ${cfg.user} ${cfg.group} - -"
-      "d ${cfg.stateDir}/microvm/projects 0700 ${cfg.user} ${cfg.group} - -"
     ];
 
     systemd.services.statix-agent = {
@@ -175,19 +150,12 @@ in
         RuntimeDirectoryMode = "0700";
         ReadWritePaths = [ cfg.stateDir ];
         NoNewPrivileges = false;
-        Delegate = lib.mkIf cfg.microvm.enable true;
+        Delegate = true;
         PrivateTmp = true;
         PrivateDevices = false;
         ProtectHome = "read-only";
         ProtectSystem = "strict";
-        DeviceAllow = lib.mkIf cfg.microvm.enable [ "/dev/kvm rw" ];
-        ProtectControlGroups = lib.mkIf cfg.microvm.enable false;
-        ProtectKernelTunables = lib.mkIf cfg.microvm.enable false;
         ProtectKernelModules = true;
-        RestrictNamespaces = lib.mkIf cfg.microvm.enable false;
-      }
-      // lib.optionalAttrs cfg.microvm.enable {
-        ExecStartPre = "+${microvmPreStartScript}";
       };
     };
 

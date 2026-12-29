@@ -15,20 +15,6 @@ probe() {
   else
     capability lxc missing "lxc-create, lxc-start and lxc-attach are required"
   fi
-  if has docker && docker info >/dev/null 2>&1; then
-    capability docker available "Docker daemon is reachable"
-  elif has docker; then
-    capability docker incompatible "Docker is installed but its daemon is unavailable"
-  else
-    capability docker missing "Docker is not installed"
-  fi
-  if [[ -e /dev/kvm ]] && has qemu-system-x86_64 && has qemu-img; then
-    capability microvm available "KVM and QEMU are detected"
-  elif [[ ! -e /dev/kvm ]]; then
-    capability microvm missing "/dev/kvm is unavailable"
-  else
-    capability microvm incompatible "QEMU tools are incomplete"
-  fi
   if has nginx && has iptables && has ip; then
     capability network available "nginx, iptables and iproute2 are detected"
   else

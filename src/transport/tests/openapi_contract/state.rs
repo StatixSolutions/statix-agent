@@ -7,7 +7,7 @@ fn state_and_telemetry_messages_are_schema_valid() {
     let fixtures = [
         (
             "desired",
-            json!({"nodeId":"n1","generation":0,"runtimes":[],"workloads":[]}),
+            json!({"nodeId":"n1","generation":0,"runtimes":[]}),
         ),
         (
             "status",

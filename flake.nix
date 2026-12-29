@@ -23,10 +23,8 @@
           };
           runtimeDependencies = with pkgs; [
             cacert
-            cloud-utils
             curl
             dnsmasq
-            docker
             gawk
             iproute2
             iptables
@@ -35,8 +33,6 @@
             openssh
             pciutils
             procps
-            qemu-utils
-            qemu_kvm
             shadow
             sudo
             systemd

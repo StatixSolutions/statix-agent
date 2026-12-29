@@ -7,17 +7,6 @@ pub(super) struct ContainerDnsConfig {
     pub(super) include_default_gateway: bool,
 }
 
-impl ContainerDnsConfig {
-    pub(super) fn display_nameservers(&self) -> String {
-        let mut nameservers = Vec::new();
-        if self.include_default_gateway {
-            nameservers.push("guest default gateway".to_string());
-        }
-        nameservers.extend(self.nameservers.iter().cloned());
-        nameservers.join(", ")
-    }
-}
-
 pub(super) fn container_dns_config() -> ContainerDnsConfig {
     let configured = env::var("STATIX_CONTAINER_DNS")
         .ok()
